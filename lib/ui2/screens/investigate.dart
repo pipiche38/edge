@@ -1212,13 +1212,16 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
         Text(
             spec.method.isEmpty
                 ? (l?.investigateNotDocumented ?? 'Not documented.')
-                : spec.chartKey == 'calories' &&
-                        l != null &&
-                        Prefs.getBool(kOuraRingCaloriesPref, false)
-                    ? '${l.ouraRingKcalBlurb}. ${uiText(c, spec.method)}'
-                    : uiText(c, spec.method),
+                : uiText(c, spec.method),
             style: F.cap.copyWith(color: p.ink2, height: 1.6),
           ),
+          if (l != null &&
+              spec.chartKey == 'calories' &&
+              Prefs.getBool(kOuraRingCaloriesPref, false)) ...[
+            const SizedBox(height: S.x2),
+            Text(l.ouraRingKcalBlurb,
+                style: F.cap.copyWith(color: p.ink2, height: 1.6)),
+          ],
           if (spec.citation.isNotEmpty) ...[
             const SizedBox(height: S.x3),
             Text(
