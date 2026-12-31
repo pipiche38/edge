@@ -2159,7 +2159,9 @@ import 'vendor_sleep.dart';
 // ring staged none of is bounded by its own bed window where it sent one,
 // instead of a dip in its HR. No other device's output moves, so on the freeze
 // fixtures only the version stamp moves.
-const int kAlgoVersion = 164;
+// 164 → 165: beats an earlier read stored from the other light sensor are gone,
+// so ring days derived at 164 are redone.
+const int kAlgoVersion = 165;
 
 /// First algo version whose gen4 skin temp comes from u16@72. Older gen4 (or
 /// unstamped) days hold u16@68 counts and stay out of baselines and records.

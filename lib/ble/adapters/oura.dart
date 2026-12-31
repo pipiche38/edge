@@ -239,6 +239,9 @@ class OuraAdapter extends BandAdapter {
   /// for an origin. Same lifecycle as [_held].
   final List<(int ds, int bpm)> _heldHr = [];
   final List<(int ds, List<int> ibis)> _heldBeats = [];
+
+  /// First and last beat event of each batch, for [SampleBatch.beatSpans].
+  final List<(int fromDs, int toDs)> _heldBeatSpans = [];
   final List<(int ds, String key, num value, String unit)> _heldValues = [];
 
   /// Bed windows and per-minute activity records, `(ds the record was
@@ -691,6 +694,8 @@ class OuraAdapter extends BandAdapter {
     // they hold each beat twice, so each stretch keeps one of them.
     final beats = <(int ds, bool green, List<int> ibis)>[];
     void flushBeats() {
+      if (beats.isEmpty) return;
+      _heldBeatSpans.add((beats.first.$1, beats.last.$1));
       _heldBeats.addAll(ouraBeatsOfOneSensor(beats));
       beats.clear();
     }
@@ -721,6 +726,7 @@ class OuraAdapter extends BandAdapter {
         _held.clear();
         _heldHr.clear();
         _heldBeats.clear();
+        _heldBeatSpans.clear();
         _heldValues.clear();
         _heldBeds.clear();
         _heldMet.clear();
@@ -874,8 +880,22 @@ class OuraAdapter extends BandAdapter {
     // one that was not. Steps, motion and raw PPG live in here undecoded, and
     // that is the point: the bytes are banked now so a decoder written once
     // their layout is known can be run over them (owner rulings R1-R3).
-    yield SampleBatch(samples, raw: got.raw);
+    final a = _anchor;
+    final spans = [
+      if (a != null)
+        for (final (from, to) in _heldBeatSpans)
+          // The first event's own second may also hold the batch before's last
+          // run; writing it already replaces what was stored there.
+          if (_secondOf(a, from) < _secondOf(a, to))
+            (_secondOf(a, from) + 1, _secondOf(a, to)),
+    ];
+    if (a != null) _heldBeatSpans.clear();
+    yield SampleBatch(samples, raw: got.raw, beatSpans: spans);
   }
+
+  /// The second a beat event at [ds] is stored under, off origin [a].
+  static int _secondOf((int, int) a, int ds) =>
+      (a.$2 * 1000 + (ds - a.$1) * 100) ~/ 1000;
 
   /// The trailing run of plausible intervals in [ibis], to be timed back from
   /// the event's stamp: a beat before an implausible one (or an unclean one,

@@ -130,6 +130,10 @@ String _anchorItem(String deviceId) => 'oura_anchor:$deviceId';
 /// The firmware version the ring last reported, so it is known before a sync.
 String ouraFirmwareItem(String deviceId) => 'oura_firmware:$deviceId';
 
+/// Set once the ring's stored history has been asked for again from the start,
+/// because the beats read before were two light sensors' laid together.
+String _oneSensorItem(String deviceId) => 'oura_one_sensor_beats:$deviceId';
+
 /// Where the key last sent to the ring at [remoteId] waits until that ring is
 /// paired. The ring may have taken it even when the pairing failed after that,
 /// and it takes no second one without a factory reset.
@@ -543,6 +547,7 @@ class OuraLink {
         // cursor and anchor. Re-read all of it now, THEN check the forget and
         // reset guards, so nothing that changed during these reads slips by.
         final freshKey = await _readKey(deviceId);
+        await rereadTwoSensorBeats(deviceId);
         await _loadAnchor(deviceId);
         final freshCursor =
             await LocalDb.getCursorInt(_cursorItem(deviceId)) ?? 0;
@@ -1055,6 +1060,18 @@ class OuraLink {
       throw StateError('data reset in progress');
     }
     await LocalDb.setCursor(_cursorItem(deviceId), '$ds');
+  }
+
+  /// Once per ring: ask again for everything it still holds, so beats stored
+  /// from both light sensors are replaced. The bookmark goes back first and the
+  /// mark is set last: cut in between, the next sync does it again, and a drain
+  /// cut after it carries on from its own bookmark.
+  @visibleForTesting
+  Future<void> rereadTwoSensorBeats(String deviceId) async {
+    if (await LocalDb.getCursor(_oneSensorItem(deviceId)) != null) return;
+    await LocalDb.deleteCursor(_anchorItem(deviceId));
+    await _persistCursor(0, deviceId);
+    await LocalDb.setCursor(_oneSensorItem(deviceId), '1');
   }
 
   Future<void> _loadAnchor(String deviceId) async {
