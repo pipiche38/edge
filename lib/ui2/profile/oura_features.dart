@@ -109,9 +109,7 @@ class _OuraFeaturesScreenState extends State<OuraFeaturesScreen> {
               children: [
                 if (_busy)
                   StatusCard(l.ouraFeaturesAsking, l.ouraFeaturesAskingWhy,
-                      leading: const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2)))
+                      icon: LucideIcons.bluetoothSearching)
                 else if (known == null)
                   StatusCard(
                       l.ouraFeaturesUnreachable, l.ouraFeaturesUnreachableWhy,
