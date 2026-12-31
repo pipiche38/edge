@@ -638,7 +638,8 @@ class AppState extends ChangeNotifier {
   /// that a newer one (or a reset) overtook while it awaited writes nothing.
   Future<void> refreshWearableSource() async {
     final seq = ++_wearableSourceSeq;
-    final adapter = (await activeWearable())?.$2;
+    final active = await activeWearable();
+    final adapter = active?.$2;
     final on = adapter != null;
     if (seq != _wearableSourceSeq) return;
     final id = on ? active?.$1 : null;
