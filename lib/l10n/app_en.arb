@@ -14799,6 +14799,7 @@
   "wearableMethodRest": "rest in 5-min heart rate",
   "wearableMethodRhrOnly": "resting heart rate only",
   "wearableMethodZoneMinutes": "heart-rate zone minutes",
+  "wearableMethodRingMotion": "time it was moving, any hand movement",
   "wearableMethodActivity": "5-min step counts",
   "wearableMethodPartialComposite": "resting heart rate and skin temperature only (partial)",
   "wearableProvisional": "Provisional",

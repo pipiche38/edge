@@ -2562,6 +2562,7 @@
   "wearableMethodRest": "每 5 分钟心率中的静息",
   "wearableMethodRhrOnly": "仅静息心率",
   "wearableMethodZoneMinutes": "心率区间分钟数",
+  "wearableMethodRingMotion": "活动时间，任何手部动作",
   "wearableMethodActivity": "每 5 分钟步数",
   "wearableMethodPartialComposite": "仅静息心率和皮肤温度（部分）",
   "wearableProvisional": "暂定",

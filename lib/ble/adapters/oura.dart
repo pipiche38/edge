@@ -253,6 +253,11 @@ class OuraAdapter extends BandAdapter {
   /// written, ...)`, waiting for an origin. Same lifecycle as [_held].
   final List<(int ds, int startDs, int endDs)> _heldBeds = [];
   final List<(int ds, List<double> met)> _heldMet = [];
+  final List<(int ds, int seconds)> _heldMotion = [];
+
+  /// The motion of this session by five minutes of ring time: the stamp of its
+  /// first record, which stays the row's key, and the seconds so far.
+  final Map<int, (int ms, int seconds)> _motion = {};
 
   /// Hypnogram pages waiting for an origin, keyed by (sleep period, page
   /// index). Same lifecycle as [_held]. `0x4e` and `0x5a` are pages of ONE
@@ -535,6 +540,7 @@ class OuraAdapter extends BandAdapter {
             for (final h in _heldValues) h.$1,
             for (final h in _heldBeds) h.$1,
             for (final h in _heldMet) h.$1,
+            for (final h in _heldMotion) h.$1,
             for (final h in _heldStages.values) h.$1,
           ]) {
             if (ds < persist) persist = ds;
@@ -900,6 +906,8 @@ class OuraAdapter extends BandAdapter {
         _heldValues.clear();
         _heldBeds.clear();
         _heldMet.clear();
+        _heldMotion.clear();
+        _motion.clear();
         _heldStages.clear();
         _anchorFromRun = false;
         _anchorBoot = null;
@@ -1009,6 +1017,11 @@ class OuraAdapter extends BandAdapter {
         case kOuraEvtActivityInfo:
           final met = decodeActivityMet(e);
           if (met != null) _heldMet.add((e.tsDs, met));
+        case kOuraEvtMotion:
+          final seconds = decodeMotionSeconds(e);
+          if (seconds != null && seconds > 0) {
+            _heldMotion.add((e.tsDs, seconds));
+          }
         case kOuraEvtSleepPhaseDetails:
         case kOuraEvtSleepPhaseData:
           // The ring's own staging, one page of the night's buffer. Pages 0..35
@@ -1171,6 +1184,27 @@ class OuraAdapter extends BandAdapter {
       }
     }
     _heldMet.clear();
+    // A record every 30 s would be a thousand rows a day: one per five minutes,
+    // written again under the same key as a later batch adds to it.
+    final moved = <int>{};
+    for (final (ds, seconds) in _heldMotion) {
+      final k = ds ~/ 3000;
+      final was = _motion[k];
+      _motion[k] = (was?.$1 ?? msOf(ds), (was?.$2 ?? 0) + seconds);
+      moved.add(k);
+    }
+    _heldMotion.clear();
+    for (final k in moved) {
+      final (ms, seconds) = _motion[k]!;
+      values.add(Observation(
+        at: DateTime.fromMillisecondsSinceEpoch(ms),
+        sourceKind: ObservationSource.vendor,
+        vendorKey: kOuraMotionKey,
+        value: seconds,
+        unit: 's',
+        attribution: 'Oura',
+      ));
+    }
     // A page's stage minutes are stamped at the page's own decisecond, the
     // one stamp no batch boundary, interrupted sync or re-read can move: a
     // re-read page REPLACEs its own row. Stamped at a period's last page
@@ -1210,6 +1244,9 @@ class OuraAdapter extends BandAdapter {
 /// the MET-minutes they hold above rest. Parts of a day's sum, never shown.
 const String kOuraMetCoveredKey = 'met_covered_min';
 const String kOuraMetActiveKey = 'met_active_min';
+
+/// Seconds the ring was moving in five minutes. A part of a day's sum too.
+const String kOuraMotionKey = 'motion_sec';
 
 /// [beats] (in delivery order) with one light sensor per five minutes of ring
 /// time: the one that timed more beats, ties to infrared (`0x60`), which runs

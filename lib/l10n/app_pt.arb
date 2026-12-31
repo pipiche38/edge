@@ -2586,6 +2586,7 @@
   "wearableMethodRest": "repouso na frequência cardíaca de 5 min",
   "wearableMethodRhrOnly": "só frequência cardíaca em repouso",
   "wearableMethodZoneMinutes": "minutos por zona de frequência cardíaca",
+  "wearableMethodRingMotion": "tempo em movimento, qualquer gesto da mão",
   "wearableMethodActivity": "contagem de passos de 5 min",
   "wearableMethodPartialComposite": "só frequência cardíaca em repouso e temperatura da pele (parcial)",
   "wearableProvisional": "Provisório",

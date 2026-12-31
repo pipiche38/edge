@@ -213,6 +213,7 @@ String? methodText(AppLocalizations l, String? method) => switch (method) {
   kDeviceRmssdMethod => l.wearableMethodDeviceRmssd,
   'hr_1min_zone_minutes' => l.wearableMethodZoneMinutes,
   'steps_5min' => l.wearableMethodActivity,
+  kRingMotionMethod => l.wearableMethodRingMotion,
   _ => null,
 };
 
@@ -296,6 +297,7 @@ String whyText(AppLocalizations l, String? reason, String device) =>
     'calories' => (int0(v), l.wearableUnitKcal),
     // A ring's movement is the share of the night's records with steps in
     // them; a watch's is minutes in a heart-rate zone.
+    'movement' when method == kRingMotionMethod => (axisHm(v.toDouble()), ''),
     'movement' => method == 'steps_5min'
         ? (int0(v * 100), l.wearableUnitPct)
         : (int0(v), l.wearableUnitMin),
@@ -333,6 +335,9 @@ String sourceLine(AppLocalizations l, MetricClass cls, String? method,
     MetricClass.ours => how == null
         ? l.wearableSourceOursPlain(device)
         : l.wearableSourceOurs(device, how),
+    // Hours of it on an ordinary day: the line says what was counted.
+    MetricClass.device when method == kRingMotionMethod && how != null =>
+      l.wearableSourceOurs(device, how),
     MetricClass.device => l.wearableSourceDevice(device),
     MetricClass.estimated => how == null
         ? l.wearableSourceEstimatedPlain(device)

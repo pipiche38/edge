@@ -110,6 +110,17 @@ void main() {
       expect(find.text('From a strap, every second'), findsOneWidget);
     });
 
+    testWidgets("a ring's movement says it counts any hand movement",
+        (t) async {
+      await _pump(
+          t,
+          const WearableCell('movement',
+              {'class': 'device', 'value': 512, 'method': 'ring_motion'},
+              device: _device));
+      expect(find.textContaining('8h 32m'), findsOneWidget);
+      expect(find.textContaining('any hand movement'), findsOneWidget);
+    });
+
     testWidgets("a device value is labelled as the device's", (t) async {
       await _pump(t, const WearableCell('hrv', _hrvDevice, device: _device));
       expect(find.textContaining('48'), findsOneWidget);

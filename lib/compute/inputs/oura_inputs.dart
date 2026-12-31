@@ -24,7 +24,9 @@
 //     bounds of a night it staged none of, ahead of the HR-led window.
 //   * its MET per minute (`observation`) -> its active calories, served beside
 //     ours ([ouraActiveKcal]).
-// Its steps, motion and raw PPG are banked verbatim in `raw_archive` and not
+//   * its seconds of motion (`observation`) -> the day's movement, its own
+//     value ([ouraMotionMin]).
+// Its steps and raw PPG are banked verbatim in `raw_archive` and not
 // decoded, so the rows resting on them are unavailable with [Why.notDecoded].
 // None of it has met a real ring (rule R6): the flag stays off by default.
 
@@ -33,7 +35,8 @@ import 'dart:convert';
 import 'package:openstrap_analytics/onehz.dart' show Calories;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../ble/adapters/oura.dart' show kOuraMetActiveKey, kOuraMetCoveredKey;
+import '../../ble/adapters/oura.dart' 
+    show kOuraMetActiveKey, kOuraMetCoveredKey, kOuraMotionKey;
 import '../../data/day_label.dart';
 import '../../data/db.dart';
 import '../substrate.dart';
@@ -313,6 +316,35 @@ Future<double?> ouraActiveKcal(String deviceId, String date) async {
       sum[kOuraMetActiveKey]!, kg is num ? kg.toDouble() : null);
 }
 
+/// Minutes ring [deviceId] was moving on [date], by its own count, or null with
+/// no record. Any motion of the hand counts, so an ordinary day holds hours of
+/// it: this is not exercise, and nothing is derived from it.
+///
+/// Five minutes read again after a new clock set lands a few seconds off its
+/// first copy, so it does not replace it. Two records are never under 30 s
+/// apart, so two rows under 25 s apart are one, and the fuller one counts.
+Future<double?> ouraMotionMin(String deviceId, String date) async {
+  final rows = [
+    for (final o in await LocalDb.observationsForDay(date))
+      if (o['device_id'] == deviceId &&
+          o['vendor_key'] == kOuraMotionKey &&
+          o['value'] is num)
+        (o['ts_ms'] as int, (o['value'] as num).toDouble()),
+  ]..sort((a, b) => a.$1.compareTo(b.$1));
+  if (rows.isEmpty) return null;
+  var sum = 0.0, last = 0.0;
+  int? at;
+  for (final (t, v) in rows) {
+    if (at != null && t - at < 25000) {
+      if (v > last) last = v;
+      continue;
+    }
+    sum += last;
+    (at, last) = (t, v);
+  }
+  return (sum + last) / 60;
+}
+
 /// Our night over `[from, to]`, for a night the ring staged none of: its own
 /// bed window ([ouraBedWindow]), or with none the HR-led window
 /// ([hrLedWindow]), as one epoch of sleep, unstaged, after the ring's own
@@ -425,7 +457,8 @@ final Map<String, Cell> kOuraColumn = {
     device: 'calories',
     reason: Why.noWakeHrOrProfile,
   ),
-  'movement': const Cell(reason: Why.notDecoded),
+  // Filled in by `dayCells` off the ring's own count ([ouraMotionMin]).
+  'movement': const Cell(reason: Why.noMovementData),
   'auto_workouts': const Cell(reason: Why.tooSparseForWorkouts),
   'workouts_with_strap': strapWorkoutsCell,
   'hrr': strapHrrCell,

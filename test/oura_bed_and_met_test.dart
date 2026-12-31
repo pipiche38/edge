@@ -5,7 +5,9 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openstrap_edge/ble/adapters/oura.dart' show kOuraMotionKey;
 import 'package:openstrap_edge/ble/oura_link.dart';
+import 'package:openstrap_edge/compute/inputs/canonical.dart';
 import 'package:openstrap_edge/compute/inputs/oura_inputs.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_protocol/openstrap_protocol.dart';
@@ -164,6 +166,48 @@ void main() {
       expect(await ouraActiveKcal(_id, _date), isNotNull);
       _weight(null);
       expect(await ouraActiveKcal(_id, _date), isNull);
+    });
+  });
+
+  group('movement', () {
+    List<(int, int, List<int>)> motion(int from, int to, int seconds) => [
+          for (var t = from; t < to; t += 30)
+            (t, kOuraEvtMotion, [0x60 | seconds, 1, 2, 3]),
+        ];
+
+    test('is the time the ring counted motion in, and absent with none',
+        () async {
+      expect(await ouraMotionMin(_id, _date), isNull);
+      await _sync([
+        ...motion(_sec(3, 10), _sec(3, 11), 29),
+        ...motion(_sec(3, 15), _sec(3, 15, 30), 10),
+      ]);
+      // 120 records of 29 s and 60 of 10 s.
+      expect(await ouraMotionMin(_id, _date), closeTo(68, 0.01));
+      final rows = [
+        for (final o in await LocalDb.observationsForDay(_date))
+          if (o['vendor_key'] == kOuraMotionKey) o,
+      ];
+      expect(rows.length, lessThan(25));
+    });
+
+    test('read again, a few seconds off or not, counts once', () async {
+      final day = motion(_sec(3, 9, 2), _sec(3, 12), 20);
+      await _sync(day);
+      final once = await ouraMotionMin(_id, _date);
+      await _sync(day);
+      expect(await ouraMotionMin(_id, _date), once);
+      await _sync([for (final (t, tag, body) in day) (t + 4, tag, body)]);
+      expect(await ouraMotionMin(_id, _date), closeTo(once!, once * 0.02));
+    });
+
+    test('has no line of its own among the scores or on the timeline',
+        () async {
+      await _sync(motion(_sec(3, 10), _sec(3, 11), 29));
+      expect(await deviceOwnScores(_id, _date), isEmpty);
+      expect(
+          await timelineObservations(await LocalDb.observationsForDay(_date)),
+          isEmpty);
     });
   });
 }

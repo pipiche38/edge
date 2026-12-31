@@ -3159,6 +3159,7 @@
   "wearableMethodRest": "Ruhe in der 5-Minuten-Herzfrequenz",
   "wearableMethodRhrOnly": "nur Ruhepuls",
   "wearableMethodZoneMinutes": "Minuten in Herzfrequenzzonen",
+  "wearableMethodRingMotion": "Zeit in Bewegung, jede Handbewegung",
   "wearableMethodActivity": "Schritte alle 5 Minuten",
   "wearableMethodPartialComposite": "nur Ruhepuls und Hauttemperatur (teilweise)",
   "wearableProvisional": "Vorläufig",

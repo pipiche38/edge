@@ -262,7 +262,7 @@ void main() {
         expect(cells[r]!['reason'], isNotEmpty, reason: r);
       }
     }
-    for (final r in ['steps', 'movement', 'naps']) {
+    for (final r in ['steps', 'naps']) {
       expect(cells[r]!['reason'], Why.notDecoded.name, reason: r);
     }
 

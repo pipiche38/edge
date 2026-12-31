@@ -14118,6 +14118,7 @@
   "wearableMethodRest": "ช่วงพักจากอัตราการเต้นหัวใจราย 5 นาที",
   "wearableMethodRhrOnly": "อัตราการเต้นหัวใจขณะพักเท่านั้น",
   "wearableMethodZoneMinutes": "นาทีใน HR Zone",
+  "wearableMethodRingMotion": "เวลาที่เคลื่อนไหว นับทุกการขยับมือ",
   "wearableMethodActivity": "จำนวนก้าวราย 5 นาที",
   "wearableMethodPartialComposite": "อัตราการเต้นหัวใจขณะพักและอุณหภูมิผิวเท่านั้น (บางส่วน)",
   "wearableProvisional": "เบื้องต้น",

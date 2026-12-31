@@ -6923,6 +6923,7 @@
   "wearableEstimatesRowTitle": "Оценки",
   "wearableFlagActive": "Активно",
   "wearableFlagRowSub": "Экспериментально. Если включено, данные этого устройства используются для ваших показателей",
+  "wearableMethodRingMotion": "время в движении, любое движение руки",
   "wearableMethodActivity": "шаги за 5 минут",
   "wearableMethodDeviceStages": "его стадии сна",
   "wearableMethodHr1min": "пульс за 1 минуту",

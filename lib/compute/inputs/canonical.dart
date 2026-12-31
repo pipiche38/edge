@@ -25,7 +25,8 @@ import '../../ble/adapters/_registry.dart'
         kCoros,
         kDeviceRmssdFamilies,
         kPolarPmd;
-import '../../ble/adapters/oura.dart' show kOuraMetActiveKey, kOuraMetCoveredKey;
+import '../../ble/adapters/oura.dart' 
+    show kOuraMetActiveKey, kOuraMetCoveredKey, kOuraMotionKey;
 import '../../ble/adapters/signals.dart' show InputSignal;
 import '../../data/day_label.dart';
 import '../../data/db.dart';
@@ -1137,6 +1138,9 @@ Map<String, Map<String, Object?>> resolveCells(
     }(),
 };
 
+/// The method of a movement value that is the time the ring was moving.
+const String kRingMotionMethod = 'ring_motion';
+
 /// Each `metric_series` key's row in the metric x device table. A key not
 /// here (a quantity with no row of its own, such as `dyn_p90`) is ours.
 const Map<String, String> kSeriesKeyRow = {
@@ -1550,6 +1554,16 @@ Future<Map<String, Map<String, Object?>>?> dayCells(String date) async {
     method: hrMethod(day['device_family'] as String?),
     family: day['device_family'] as String?,
   );
+  if (wearable.$2 == kOuraFamily) {
+    final moved = await ouraMotionMin(wearable.$1, date);
+    if (moved != null) {
+      cells['movement'] = {
+        'class': MetricClass.device.name,
+        'value': moved.round(),
+        'method': kRingMotionMethod,
+      };
+    }
+  }
   for (final (row, slot, why) in const [
     ('hrv', 'rmssd', Why.noDeviceHrv),
     ('spo2', 'spo2', Why.noDeviceSpo2),
@@ -1716,7 +1730,10 @@ Future<Map<String, ({num value, String? unit})>> deviceOwnScores(
   // Latest per key: the read is ordered by attribution, not time.
   for (final o in [...await LocalDb.observationsForDay(date)]
     ..sort((a, b) => (a['ts_ms'] as int).compareTo(b['ts_ms'] as int)))
-    if (o['device_id'] == deviceId && _ownScore(o) && o['value'] is num)
+    if (o['device_id'] == deviceId &&
+        o['vendor_key'] != kOuraMotionKey &&
+        _ownScore(o) &&
+        o['value'] is num)
       o['vendor_key'] as String: (
         value: o['value'] as num,
         unit: o['unit'] as String?,
@@ -1769,7 +1786,12 @@ Future<List<Map<String, Object?>>> timelineObservations(
       continue;
     }
     // The parts of an Oura's calories: a sum's terms, not values of the day.
-    if (key == kOuraMetCoveredKey || key == kOuraMetActiveKey) continue;
+    // Its motion likewise, a row every five minutes.
+    if (key == kOuraMetCoveredKey ||
+        key == kOuraMetActiveKey ||
+        key == kOuraMotionKey) {
+      continue;
+    }
     if (key is String &&
         (key.startsWith('sleep_') ||
             key == 'hrv_avg' ||

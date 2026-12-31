@@ -2562,6 +2562,7 @@
   "wearableMethodRest": "5 मिनट की हृदय गति में आराम",
   "wearableMethodRhrOnly": "केवल आराम की हृदय गति",
   "wearableMethodZoneMinutes": "हृदय गति ज़ोन के मिनट",
+  "wearableMethodRingMotion": "हिलने का समय, हाथ की कोई भी हरकत",
   "wearableMethodActivity": "हर 5 मिनट के कदम",
   "wearableMethodPartialComposite": "केवल आराम की हृदय गति और त्वचा का तापमान (आंशिक)",
   "wearableProvisional": "अस्थायी",
