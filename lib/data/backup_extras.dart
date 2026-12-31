@@ -231,6 +231,7 @@ const Map<String, String> kPrefTypes = {
   'notif_winddown': 'bool',
   'nutrition.barcode_lookup': 'bool',
   'onboarding_choice': 'string',
+  'oura_day_heart_rate': 'bool',
   'phone_steps': 'bool',
   'phone_steps_healthstore_purged': 'bool',
   'quit.date': 'string',

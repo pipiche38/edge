@@ -15,7 +15,7 @@ const _mustTravel = {
   'theme_choice', 'locale_override', 'units_system', 'clock_format',
   'local_profile_json', 'onboarding_choice',
   'backup.cadence', 'gesture_double_tap', 'band.strap_name',
-  'health_sync', 'phone_steps', 'cycle_tracking_enabled', 'update_checks_enabled',
+  'health_sync', 'phone_steps', 'oura_day_heart_rate', 'cycle_tracking_enabled', 'update_checks_enabled',
   'nutrition.barcode_lookup', 'share.map_tiles.carto',
   'integration_weather_on', 'dev.mode',
   // The user's opt-in, with when it was given. Restored imports are fenced by
