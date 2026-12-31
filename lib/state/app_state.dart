@@ -39,7 +39,7 @@ import '../coach/coach_config.dart';
 import '../coach/coach_engine.dart';
 import '../models/app_status.dart';
 import '../ble/accessory_setup.dart';
-import '../ble/adapters/_registry.dart' show kBleHrs, kPolarPmd, kWhoopGen4;
+import '../ble/adapters/_registry.dart' show kBleHrs, kOura, kPolarPmd, kWhoopGen4;
 import '../ble/adapters/host.dart' show BandHost;
 import '../ble/adapters/whoop_gen4.dart' show WhoopFramedAdapter;
 import '../ble/android_background.dart';
@@ -383,8 +383,29 @@ class AppState extends ChangeNotifier {
     background: () => _background,
     activeWorkoutType: () => activeWorkout?.type,
     breathing: () => breathingActive || breathingWindowOpen,
-    reconcileLiveStreams: () => engine.reconcileLiveStreams(),
+    reconcileLiveStreams: () {
+      _reconcileRingLive();
+      return engine.reconcileLiveStreams();
+    },
   );
+
+  /// The paired Oura ring is where a live heart rate would come from: one is
+  /// paired, and no band is.
+  bool get ringIsLiveSource =>
+      !isPaired && _sensors.any((r) => r['adapter_id'] == kOura.id);
+
+  /// Whether the ring's live session is up, beat or not.
+  bool get ringLiveUp => OuraLink.instance.liveReading.value != null;
+
+  /// Live heart rate from the ring, only while a screen that shows it is in
+  /// front of the user: it holds the ring in its daytime mode, and a night in
+  /// that mode is a night half recorded. Not during a workout either, whose
+  /// figures would then rest on a ring in motion.
+  void _reconcileRingLive() => OuraLink.instance.wantLive(!_disposed &&
+      !_resetting &&
+      ringIsLiveSource &&
+      activeWorkout == null &&
+      _liveOwners().visibleLiveHrView);
 
   late final WorkoutController _workoutController = WorkoutController(
     user: () => user,
@@ -640,6 +661,7 @@ class AppState extends ChangeNotifier {
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return; // headless or behind another app; opening it calls this again
     }
+    _reconcileRingLive(); // a screen left open under a locked phone
     if (isPaired || !_wearableSource) return;
     if (!WearableOpenSync.due(clock(), _wearableOpenSyncAt)) return;
     _wearableOpenSyncAt = clock();
@@ -2384,6 +2406,7 @@ class AppState extends ChangeNotifier {
     }
 
     await bounded('workout sensors', _workoutController.discardForReset);
+    OuraLink.instance.wantLive(false);
     await bounded('oura', OuraLink.instance.stop);
     await bounded('ultrahuman', UltrahumanLink.instance.stop);
     await bounded('colmi', ColmiLink.instance.stop);
@@ -2929,6 +2952,7 @@ class AppState extends ChangeNotifier {
     // Same wiring, second notify-class sensor: PMD readings otherwise never
     // reach liveHr/the live trace at all (arm/disarm alone don't feed it).
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
+    OuraLink.instance.liveReading.addListener(_onRingReading);
     _workoutController.reconcilePending = true;
     // Cleared by the reconcile itself, not by start-up ending: `_init` catches
     // its own failures, and one that stopped before the reconcile has
@@ -2974,6 +2998,7 @@ class AppState extends ChangeNotifier {
     // here: a ValueNotifier, no plugin.
     HrsLink.instance.reading.addListener(_onHrsReading);
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
+    OuraLink.instance.liveReading.addListener(_onRingReading);
   }
 
   /// A Siri/Shortcuts App Intent (e.g. "start breathing") may have set a
@@ -3109,6 +3134,9 @@ class AppState extends ChangeNotifier {
   void notifyListeners() {
     if (_disposed) return;
     super.notifyListeners();
+    // A workout, a pairing, a forget and a reset all change whether the ring
+    // may be live, and all end up here. It compares and returns.
+    _reconcileRingLive();
   }
 
   @override
@@ -3148,6 +3176,8 @@ class AppState extends ChangeNotifier {
     final hrsId = _hrsTraceId;
     _hrsTraceId = null;
     if (hrsId != null) _clearLiveHrTrace(hrsId);
+    OuraLink.instance.liveReading.removeListener(_onRingReading);
+    OuraLink.instance.wantLive(false);
     PolarPmdLink.instance.reading.removeListener(_onPmdReading);
     final pmdId = _pmdTraceId;
     _pmdTraceId = null;
@@ -6268,8 +6298,7 @@ class AppState extends ChangeNotifier {
   /// measuring. NOT a second persistence path — nothing here writes; the
   /// sensor's own rows are banked by `BandHost` (invariant 1 unchanged).
   ///
-  /// Oura is deliberately absent: the ring has no live link and delivers no
-  /// live reading at all, so it has nothing to select between.
+  /// The Oura ring has its own, [_onRingReading].
   void _onHrsReading() {
     if (_disposed) return;
     final r = HrsLink.instance.reading.value;
@@ -6305,6 +6334,21 @@ class AppState extends ChangeNotifier {
     _pmdTraceId = id;
     final atSec = r.atSec ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (_appendLiveHr(id, r.bpm, atSec * 1000)) notifyListeners();
+  }
+
+  /// The ring's live heart rate, same trace again. Told apart from the two
+  /// above by one thing: the card says whether the session is up.
+  void _onRingReading() {
+    if (_disposed) return;
+    final r = OuraLink.instance.liveReading.value;
+    final id = OuraLink.instance.liveDeviceId;
+    if (id == null) return;
+    if (r == null) {
+      _clearLiveHrTrace(id);
+    } else if (r.bpm != null && !_appendLiveHr(id, r.bpm, r.atSec! * 1000)) {
+      return;
+    }
+    notifyListeners();
   }
 
   void _onEngineState(String deviceId, DeviceState s) {

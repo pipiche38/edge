@@ -322,17 +322,7 @@ class OuraAdapter extends BandAdapter {
           onError: (Object _) => inbox.close(),
         );
     try {
-      var auth = await _authenticate(link, inbox);
-      if (auth == _AuthOutcome.noChallenge) {
-        // The first request can go unanswered on a link that is only just up;
-        // asked again, the ring answers. Once only, and only while no
-        // challenge came: a second challenge would void the first one's
-        // answer. A refusal here may be the late first challenge's, so it is
-        // not reported as a wrong key.
-        link.log('oura: asking for the challenge again.');
-        auth = await _authenticate(link, inbox);
-        if (auth == _AuthOutcome.refused) auth = _AuthOutcome.silent;
-      }
+      final auth = await _login(link, inbox);
       if (auth != _AuthOutcome.ok) {
         if (auth == _AuthOutcome.refused) {
           // The user-facing category: the ring rejected the key. Deliberately
@@ -558,6 +548,128 @@ class OuraAdapter extends BandAdapter {
         return;
       }
     } finally {
+      await sub.cancel();
+    }
+  }
+
+  /// [_authenticate], asked once more when no challenge came.
+  Future<_AuthOutcome> _login(
+      BandLink link, Inbox<(int, OuraFrame, Uint8List?)> inbox) async {
+    var auth = await _authenticate(link, inbox);
+    if (auth == _AuthOutcome.noChallenge) {
+      // The first request can go unanswered on a link that is only just up;
+      // asked again, the ring answers. Once only, and only while no
+      // challenge came: a second challenge would void the first one's
+      // answer. A refusal here may be the late first challenge's, so it is
+      // not reported as a wrong key.
+      link.log('oura: asking for the challenge again.');
+      auth = await _authenticate(link, inbox);
+      if (auth == _AuthOutcome.refused) auth = _AuthOutcome.silent;
+    }
+    return auth;
+  }
+
+  /// How often live heart rate is asked for again: the ring drops out of it by
+  /// itself some 20 s after the last request, which is also what ends it when
+  /// the link is lost.
+  static const Duration liveKeepAlive = Duration(seconds: 15);
+
+  /// How many beats [live] takes the median of.
+  static const int _kLiveBeats = 5;
+
+  /// Stream the ring's heart rate to [onBpm] until [until] completes or the
+  /// link ends, then put the ring back in the mode it was in.
+  ///
+  /// NOT a [BandEvent] stream, on purpose: no host sees these readings, so
+  /// none can reach the database (AGENTS.md invariant 14). The beats come
+  /// again with the history if the ring keeps them.
+  ///
+  /// Only while someone is watching: a ring held in this mode overnight
+  /// records far less of the night.
+  Future<void> live(
+    BandLink link, {
+    required Future<void> until,
+    required void Function(int bpm) onBpm,
+    void Function()? onStarted,
+    Duration keepAlive = liveKeepAlive,
+  }) async {
+    final inbox = Inbox<(int, OuraFrame, Uint8List?)>();
+    final ended = Completer<void>();
+    void end() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    var linkLost = false;
+    var asked = false; // to stop
+    unawaited(until.then((_) {
+      asked = true;
+      end();
+    }));
+    void lost() {
+      linkLost = true;
+      inbox.close();
+      end();
+    }
+
+    final beats = <int>[];
+    final sub = link.notify(kOuraNotifyChar).listen((rec) {
+      for (final bytes in splitOuraNotification(rec.$2)) {
+        final f = parseOuraFrame(bytes);
+        // Replies only: history events are the drain's, not ours.
+        if (f == null || f.tag != 0x2f || f.payload.isEmpty) continue;
+        if (f.payload[0] != 0x28) {
+          inbox.add((rec.$1, f, null));
+          continue;
+        }
+        final ms = ouraLiveBeatMs(f);
+        if (ms == null || asked) continue;
+        beats.add(ms);
+        if (beats.length > _kLiveBeats) beats.removeAt(0);
+        final sorted = [...beats]..sort();
+        onBpm((60000 / sorted[sorted.length ~/ 2]).round());
+      }
+    }, onDone: lost, onError: (Object _) => lost());
+
+    int? restore;
+    try {
+      if (await _login(link, inbox) != _AuthOutcome.ok || asked) return;
+      if (!await link.write(kOuraCommandChar, ouraCmdGetDaytimeHrMode())) {
+        return;
+      }
+      final mode = (await inbox.firstWhere(
+          (r) => ouraDaytimeHrMode(r.$2) != null, replyTimeout));
+      if (mode == null) {
+        // Not guessed: without it the ring could not be put back.
+        link.log('oura: the ring did not say its heart rate mode; not live.');
+        return;
+      }
+      if (asked) return;
+      final was = ouraDaytimeHrMode(mode.$2)!;
+      // Still live from a session that was cut: that is not its own mode.
+      restore = was >= kOuraDaytimeHrLive ? kOuraDaytimeHrAutomatic : was;
+      link.log('oura: live heart rate on (mode was $was).');
+      onStarted?.call();
+      while (!ended.isCompleted) {
+        if (!await link.write(kOuraCommandChar,
+                ouraCmdSetDaytimeHrMode(kOuraDaytimeHrLive)) ||
+            !await link.write(
+                kOuraCommandChar, ouraCmdSubscribeDaytimeHr(true))) {
+          link.log('oura: live heart rate request refused.');
+          break;
+        }
+        await ended.future.timeout(keepAlive, onTimeout: () {});
+      }
+    } finally {
+      if (restore != null && !linkLost) {
+        final off = await link.write(
+            kOuraCommandChar, ouraCmdSubscribeDaytimeHr(false));
+        final back = await link.write(
+            kOuraCommandChar, ouraCmdSetDaytimeHrMode(restore));
+        link.log(off && back
+            ? 'oura: live heart rate off, mode back to $restore.'
+            : 'oura: live heart rate could not be turned off; the ring drops '
+                'out of it by itself.');
+      }
       await sub.cancel();
     }
   }

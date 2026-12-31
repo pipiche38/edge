@@ -7657,6 +7657,9 @@
     }
   },
   "liveHrStreamingFix": "Браслет передаёт данные, пока он на запястье и приложение открыто.",
+  "liveHrRingConnectingWhy": "Подключение к кольцу.",
+  "liveHrRingConnectingFix": "Не снимайте его с пальца и держите телефон рядом.",
+  "liveHrRingStreamingFix": "Кольцо передаёт данные, пока оно на пальце, этот экран открыт и рука неподвижна.",
   "liveHrTraceCaption": "Последние значения ({count}): {min}–{max} уд/мин",
   "@liveHrTraceCaption": {
     "placeholders": {

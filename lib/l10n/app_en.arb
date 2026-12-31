@@ -16020,6 +16020,9 @@
     }
   },
   "liveHrStreamingFix": "The band streams while it is on your wrist and the app is open.",
+  "liveHrRingConnectingWhy": "Connecting to your ring.",
+  "liveHrRingConnectingFix": "Keep it on your finger and near your phone.",
+  "liveHrRingStreamingFix": "The ring sends beats while it is on your finger, this screen is open and your hand is still.",
   "liveHrTraceCaption": "Last {count} readings, {min}–{max} bpm",
   "@liveHrTraceCaption": {
     "placeholders": {

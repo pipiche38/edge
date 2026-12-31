@@ -92,6 +92,8 @@ class LiveHrCard extends StatelessWidget {
         l,
         paired: c.select<AppState, bool>((a) => a.isPaired),
         connected: c.select<AppState, bool>((a) => a.isConnected),
+        ring: c.select<AppState, bool>((a) => a.ringIsLiveSource),
+        ringUp: c.select<AppState, bool>((a) => a.ringLiveUp),
       );
     }
 
@@ -204,8 +206,27 @@ class LiveHrCard extends StatelessWidget {
   // know, so these go through AppLocalizations here or a translated screen
   // shows this card in English.
   Widget _absent(AppLocalizations? l,
-      {required bool paired, required bool connected}) {
+      {required bool paired,
+      required bool connected,
+      bool ring = false,
+      bool ringUp = false}) {
     final seconds = AppState.liveHrMaxAge.inSeconds;
+    if (ring) {
+      return StatusCard(
+        l?.liveHrNoReadingTitle ?? 'No live reading',
+        ringUp
+            ? l?.liveHrNoRecentBeatWhy(seconds) ??
+                'No beat in the last $seconds seconds.'
+            : l?.liveHrRingConnectingWhy ?? 'Connecting to your ring.',
+        fix: ringUp
+            ? l?.liveHrRingStreamingFix ??
+                'The ring sends beats while it is on your finger, this screen '
+                    'is open and your hand is still.'
+            : l?.liveHrRingConnectingFix ??
+                'Keep it on your finger and near your phone.',
+        icon: LucideIcons.heartOff,
+      );
+    }
     final (String why, String fix) = !paired
         ? (
             l?.liveHrNotPairedWhy ?? 'No band is paired.',

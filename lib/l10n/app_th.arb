@@ -15312,6 +15312,9 @@
     }
   },
   "liveHrStreamingFix": "สายรัดสตรีมข้อมูลขณะสวมที่ข้อมือและเปิดแอปอยู่",
+  "liveHrRingConnectingWhy": "กำลังเชื่อมต่อกับแหวนของคุณ",
+  "liveHrRingConnectingFix": "สวมแหวนไว้ที่นิ้วและอยู่ใกล้โทรศัพท์",
+  "liveHrRingStreamingFix": "แหวนส่งข้อมูลขณะสวมอยู่ที่นิ้ว เปิดหน้าจอนี้อยู่ และมืออยู่นิ่ง",
   "liveHrTraceCaption": "{count} ค่าล่าสุด {min}–{max} bpm",
   "@liveHrTraceCaption": {
     "placeholders": {

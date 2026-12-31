@@ -67,7 +67,8 @@ import 'dart:convert' show base64;
 import 'dart:io' show Platform;
 import 'dart:math' show Random;
 
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, debugPrint, visibleForTesting;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'pairing_key_store.dart';
 import 'package:openstrap_protocol/openstrap_protocol.dart';
@@ -80,7 +81,7 @@ import '../sync/reset_gate.dart';
 import 'adapters/_registry.dart';
 import 'adapters/adapter.dart';
 import 'adapters/gatt_link.dart';
-import 'adapters/host.dart' show BandHost;
+import 'adapters/host.dart' show BandHost, HrsReading;
 import 'adapters/inbox.dart';
 import 'adapters/oura.dart';
 import 'ble_state.dart' show withSecondaryLinkSlot;
@@ -491,11 +492,184 @@ class OuraLink {
   /// Returns false when nothing is paired, the key is unreadable, or the
   /// connect failed. SERIALISED: a second call while one is in flight is a
   /// no-op rather than a second radio session over the same peripheral.
-  Future<bool> sync() {
-    if (_busy) return Future.value(false);
+  ///
+  /// A live heart rate session gives way: it is ended, and comes back once the
+  /// history is in.
+  Future<bool> sync() async {
+    final live = _live;
+    if (live != null) {
+      live.stop();
+      await live.done.future;
+    }
+    if (_busy) return false;
     _busy = true;
-    return _sync().whenComplete(() => _busy = false);
+    try {
+      return await _sync();
+    } finally {
+      _busy = false;
+    }
   }
+
+  /// The ring's heart rate right now: null when no live session is up, empty
+  /// while one is up and has no beat yet.
+  ValueListenable<HrsReading?> get liveReading => _liveReading;
+  final ValueNotifier<HrsReading?> _liveReading = ValueNotifier(null);
+
+  /// The ring [liveReading] belongs to.
+  String? get liveDeviceId => _liveDeviceId;
+  String? _liveDeviceId;
+
+  bool _liveWanted = false;
+  bool _liveLooping = false;
+  _LiveSession? _live;
+
+  /// Between two tries at a live session: long enough for a sync that ended
+  /// one to take the ring first.
+  @visibleForTesting
+  Duration liveRetry = const Duration(seconds: 3);
+
+  /// Say whether a screen wants the live heart rate. While one does, a session
+  /// is kept up, and opened again if the link drops. Nothing it reads is
+  /// stored.
+  void wantLive(bool on) {
+    if (_liveWanted == on) return;
+    _liveWanted = on;
+    if (!on) {
+      _live?.stop();
+    } else if (!_liveLooping) {
+      unawaited(_liveLoop());
+    }
+  }
+
+  Future<void> _liveLoop() async {
+    _liveLooping = true;
+    try {
+      while (_liveWanted) {
+        if (!_busy && !ResetGate.active) {
+          final s = _live = _LiveSession();
+          _busy = true;
+          try {
+            await (_liveSessionForTest?.call(s.until) ?? _runLive(s));
+          } catch (e) {
+            debugPrint('[oura] live heart rate failed: $e');
+          } finally {
+            _liveReading.value = null;
+            _live = null;
+            _busy = false;
+            s.done.complete();
+          }
+        }
+        if (_liveWanted) await Future<void>.delayed(liveRetry);
+      }
+    } finally {
+      _liveLooping = false;
+    }
+  }
+
+  Future<void> Function(Future<void> until)? _liveSessionForTest;
+  @visibleForTesting
+  set liveSessionForTest(Future<void> Function(Future<void> until)? f) =>
+      _liveSessionForTest = f;
+  @visibleForTesting
+  void debugLiveReading(String deviceId, HrsReading? r) {
+    _liveDeviceId = deviceId;
+    _liveReading.value = r;
+  }
+
+  Future<void> _runLive(_LiveSession s) => withSecondaryLinkSlot(() async {
+        // Read here, not before the wait for a slot: a re-pair or a forget
+        // can land in between.
+        final forgets = _forgets;
+        final gen = ResetGate.generation;
+        final row = await pairedRingRow();
+        final deviceId = row?['id'] as String?;
+        final remoteId = row?['remote_id'] as String?;
+        if (deviceId == null ||
+            deviceId == LocalDb.kPrimaryDeviceId ||
+            remoteId == null ||
+            remoteId.isEmpty) {
+          return;
+        }
+        final key = await _readKey(deviceId);
+        bool gone() =>
+            s.stopped || _forgets != forgets || ResetGate.changedSince(gen);
+        if (key == null || gone()) return;
+        _deviceId = _liveDeviceId = deviceId;
+        try {
+          final link = await _openLink(remoteId);
+          if (link == null || gone()) return;
+          await OuraAdapter(key: key, startCursorDs: 0).live(
+            link,
+            until: s.until,
+            onStarted: () => _liveReading.value = const HrsReading(),
+            onBpm: (bpm) =>
+                _liveReading.value = HrsReading(bpm: bpm, atSec: _now()),
+          );
+        } finally {
+          await stop();
+        }
+      });
+
+  /// Connect to the ring, bond where the platform needs it, and find its
+  /// characteristics. Null when it is not usable. The caller owns the
+  /// teardown ([stop]), on every path.
+  Future<BandLink?> _openLink(String remoteId) async {
+    final device = BluetoothDevice.fromId(remoteId);
+    _device = device;
+    await _awaitAdapterOn();
+    await device.connect(timeout: const Duration(seconds: 20));
+    // Android: ensure an OS-level bond before any command. The ring
+    // gates its commands behind an encrypted link, so an unbonded link
+    // has the handshake and ACKs
+    // silently dropped (same reason the WHOOP flow bonds in
+    // `ble_engine`). Idempotent — a no-op when already bonded — and not
+    // fatal on its own here: the handshake below reports a real failure.
+    // iOS bonds implicitly on the first write-with-response.
+    if (Platform.isAndroid) {
+      try {
+        // Bound to 30s (the plugin default is 90): an unanswered pairing
+        // prompt otherwise holds flutter_blue_plus's global operation
+        // queue — and anything waiting behind it, including a teardown
+        // disconnect — for the full minute and a half.
+        await device.createBond(timeout: 30);
+      } catch (e) {
+        debugPrint('[oura] createBond failed: $e');
+      }
+    }
+    // NO EXPLICIT MTU REQUEST, deliberately. `flutter_blue_plus` 1.36.8
+    // ASKS for MTU 512 right after `connect()` on Android (its
+    // `connect` defaults `mtu: 512`); iOS negotiates its own.
+    //
+    // A REQUEST IS NOT A NEGOTIATED VALUE. What the ring and the phone
+    // actually settle on is not known here, and nothing below depends
+    // on it. Whether this ring ever sends a frame too large for a
+    // default-MTU notification is an unverified hardware question —
+    // the wire format allows up to 257 bytes, but that a frame CAN be
+    // that large does not mean the ring SENDS one, and no fix may be
+    // built on that assumption without a capture. A second explicit
+    // `requestMtu` here is the one change that could make things
+    // worse: on Android 14+ later requests on the same ACL are
+    // ignored, and on older Android it could only LOWER a value the
+    // library already asked for. Read the negotiated MTU from a
+    // hardware log before drawing any conclusion from frame sizes.
+    final services = await device.discoverServices();
+    final link = GattBandLink(
+      entry: kOura,
+      services: services,
+      onLog: (m) => debugPrint('[oura] $m'),
+    );
+    _link = link;
+    final missing =
+        link.missingCharacteristics(kOura.requiredCharacteristics);
+    if (missing.isNotEmpty) {
+      debugPrint('[oura] ${kOura.label}: missing required '
+          'characteristic(s) '
+          '${missing.map((u) => u.substring(0, 8)).join(", ")}.');
+      return null;
+    }
+    return link;
+  }
+
 
   Future<bool> _sync() async {
     _resetGen = ResetGate.generation;
@@ -565,59 +739,8 @@ class OuraLink {
           return false;
         }
         try {
-          final device = BluetoothDevice.fromId(remoteId);
-          _device = device;
-          await _awaitAdapterOn();
-          await device.connect(timeout: const Duration(seconds: 20));
-          // Android: ensure an OS-level bond before any command. The ring
-          // gates its commands behind an encrypted link, so an unbonded link
-          // has the handshake and ACKs
-          // silently dropped (same reason the WHOOP flow bonds in
-          // `ble_engine`). Idempotent — a no-op when already bonded — and not
-          // fatal on its own here: the handshake below reports a real failure.
-          // iOS bonds implicitly on the first write-with-response.
-          if (Platform.isAndroid) {
-            try {
-              // Bound to 30s (the plugin default is 90): an unanswered pairing
-              // prompt otherwise holds flutter_blue_plus's global operation
-              // queue — and anything waiting behind it, including a teardown
-              // disconnect — for the full minute and a half.
-              await device.createBond(timeout: 30);
-            } catch (e) {
-              debugPrint('[oura] createBond failed: $e');
-            }
-          }
-          // NO EXPLICIT MTU REQUEST, deliberately. `flutter_blue_plus` 1.36.8
-          // ASKS for MTU 512 right after `connect()` on Android (its
-          // `connect` defaults `mtu: 512`); iOS negotiates its own.
-          //
-          // A REQUEST IS NOT A NEGOTIATED VALUE. What the ring and the phone
-          // actually settle on is not known here, and nothing below depends
-          // on it. Whether this ring ever sends a frame too large for a
-          // default-MTU notification is an unverified hardware question —
-          // the wire format allows up to 257 bytes, but that a frame CAN be
-          // that large does not mean the ring SENDS one, and no fix may be
-          // built on that assumption without a capture. A second explicit
-          // `requestMtu` here is the one change that could make things
-          // worse: on Android 14+ later requests on the same ACL are
-          // ignored, and on older Android it could only LOWER a value the
-          // library already asked for. Read the negotiated MTU from a
-          // hardware log before drawing any conclusion from frame sizes.
-          final services = await device.discoverServices();
-          final link = GattBandLink(
-            entry: kOura,
-            services: services,
-            onLog: (m) => debugPrint('[oura] $m'),
-          );
-          _link = link;
-          final missing =
-              link.missingCharacteristics(kOura.requiredCharacteristics);
-          if (missing.isNotEmpty) {
-            debugPrint('[oura] ${kOura.label}: missing required '
-                'characteristic(s) '
-                '${missing.map((u) => u.substring(0, 8)).join(", ")}.');
-            return false;
-          }
+          final link = await _openLink(remoteId);
+          if (link == null) return false;
           // `return await`, NOT a bare `return future`. The claim that a
           // bare `return future` in an async function is always equivalent
           // to `return await` is NOT sound as specified: Dart SDK issue
@@ -2075,5 +2198,17 @@ Future<String?> _pairOuraRing(
           }
       }
     }
+  }
+}
+
+/// One live heart rate session, from the outside: end it, and know it ended.
+class _LiveSession {
+  final Completer<void> _stop = Completer<void>();
+  final Completer<void> done = Completer<void>();
+
+  Future<void> get until => _stop.future;
+  bool get stopped => _stop.isCompleted;
+  void stop() {
+    if (!_stop.isCompleted) _stop.complete();
   }
 }
