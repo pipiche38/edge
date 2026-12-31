@@ -171,4 +171,28 @@ void main() {
     expect(OuraDayHold.instance.on, isTrue);
     await t.runAsync(LocalDb.close);
   });
+
+  testWidgets('the switch holds the largest text on a small phone', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.physicalSize = const Size(320, 640);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    for (final locale in AppLocalizations.supportedLocales) {
+      await t.pumpWidget(MaterialApp(
+        theme: buildTheme(Brightness.light),
+        locale: locale,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (c, child) => MediaQuery(
+            data: MediaQuery.of(c)
+                .copyWith(textScaler: const TextScaler.linear(3.1)),
+            child: child!),
+        home: const Scaffold(
+            body: SingleChildScrollView(child: OuraDayHeartRateRow())),
+      ));
+      await t.pump();
+      expect(t.takeException(), isNull, reason: '$locale');
+    }
+    await t.runAsync(LocalDb.close);
+  });
 }
