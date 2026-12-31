@@ -1,3 +1,5 @@
+import '../../compute/inputs/oura_inputs.dart' show kOuraRingCaloriesPref;
+import '../../state/prefs.dart';
 import '../../l10n/date_text.dart';
 // NERD STATS — density 3 of 3. (File and classes keep the old `Investigate`
 // name on purpose: renaming them churns every import, the gallery keys and
@@ -1210,7 +1212,11 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
         Text(
             spec.method.isEmpty
                 ? (l?.investigateNotDocumented ?? 'Not documented.')
-                : uiText(c, spec.method),
+                : spec.chartKey == 'calories' &&
+                        l != null &&
+                        Prefs.getBool(kOuraRingCaloriesPref, false)
+                    ? '${l.ouraRingKcalBlurb}. ${uiText(c, spec.method)}'
+                    : uiText(c, spec.method),
             style: F.cap.copyWith(color: p.ink2, height: 1.6),
           ),
           if (spec.citation.isNotEmpty) ...[

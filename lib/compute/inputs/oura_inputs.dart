@@ -267,9 +267,34 @@ Future<({int startSec, int endSec})?> ouraBedWindow(
 /// their sum is a day's: under half, it is mostly unknown, not mostly rest.
 const double kOuraMetMinCover = 0.5;
 
+/// Whether the day's active calories are the ring's own ([ouraDayKcal]) and not
+/// ours off its heart rate. Off by default: an experiment.
+const String kOuraRingCaloriesPref = 'oura_ring_calories';
+
+/// `calories_source` of a day whose active calories are the ring's own.
+const String kRingMetCalories = 'ring_met';
+
+/// The ring's active calories for [date], to stand for the day's: only on a day
+/// that is the active ring's alone, with [kOuraRingCaloriesPref] on. Null
+/// otherwise, and where [ouraActiveKcal] has none: the day keeps ours.
+Future<double?> ouraDayKcal(Substrate daySub, String date) async {
+  if (daySub.deviceFamily != kOuraFamily || daySub.deviceIds.length != 1) {
+    return null;
+  }
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(kOuraRingCaloriesPref) != true) return null;
+  } catch (_) {
+    return null; // a setting that cannot be read never costs the day
+  }
+  final id = daySub.deviceIds.single;
+  if ((await activeWearable())?.$1 != id) return null;
+  return ouraActiveKcal(id, date);
+}
+
 /// Ring [deviceId]'s active calories on [date], off its own MET per minute and
 /// the profile's weight, or null: no record, no weight, or too little of the
-/// day covered. Display only, like every value read off `observation`.
+/// day covered. Shown beside ours, and the day's own with [ouraDayKcal].
 ///
 /// A record read again after a new clock set lands a few seconds off its first
 /// copy, so it does not replace it. Records are minutes long: two that start
@@ -421,7 +446,10 @@ final Map<String, Cell> kOuraColumn = {
     reason: Why.noWakeHr,
   ),
   'calories': Cell(
-    ours: (d, _) => scalar(d, 'calories'),
+    // Not ours on a day that took the ring's ([ouraDayKcal]).
+    ours: (d, _) => d['calories_source'] == kRingMetCalories
+        ? null
+        : scalar(d, 'calories'),
     device: 'calories',
     reason: Why.noWakeHrOrProfile,
   ),

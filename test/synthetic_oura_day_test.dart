@@ -13,6 +13,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openstrap_edge/ble/adapters/oura.dart'
+    show kOuraMetActiveKey, kOuraMetCoveredKey;
 import 'package:openstrap_edge/ble/hrs_link.dart';
 import 'package:openstrap_edge/ble/oura_link.dart';
 import 'package:openstrap_edge/compute/derivation_engine.dart';
@@ -21,8 +23,10 @@ import 'package:openstrap_edge/compute/inputs/oura_inputs.dart';
 import 'package:openstrap_edge/compute/profile.dart';
 import 'package:openstrap_edge/compute/vendor_sleep.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_protocol/openstrap_protocol.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'support/strap_day.dart' show strapRestingBeats;
@@ -384,6 +388,75 @@ void main() {
         row('sleep_deep_min'));
     await (await LocalDb.instance).delete('vendor_sleep_epoch',
         where: 'device_id = ? AND start_ts >= ?', whereArgs: [_ringId, nap]);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test("the ring's calories are the day's only with the option on, and only "
+      'on a day its record covers', () async {
+    addTearDown(() async {
+      onWearableDaysChanged = null;
+      SharedPreferences.setMockInitialValues({});
+      await Prefs.reload();
+    });
+    SharedPreferences.setMockInitialValues({
+      'local_profile_json': jsonEncode({'weight_kg': 72}),
+    });
+    await Prefs.reload();
+    final db = await LocalDb.instance;
+    // The 4th's record, ten minutes a row, and a tenth of it for the 3rd.
+    for (final (day, rows) in const [(4, 140), (3, 14)]) {
+      for (var i = 0; i < rows; i++) {
+        final ts = DateTime(2026, 10, day, 0, 10 * i + 9);
+        for (final (k, v) in const [
+          (kOuraMetCoveredKey, 10.0),
+          (kOuraMetActiveKey, 2.0),
+        ]) {
+          await db.insert('observation', {
+            'device_id': _ringId,
+            'ts_ms': ts.millisecondsSinceEpoch,
+            'date': '2026-10-0$day',
+            'source_kind': 'vendor',
+            'vendor_key': k,
+            'value': v,
+            'attribution': 'device',
+          });
+        }
+      }
+    }
+    final asked = <Set<String>>[];
+    onWearableDaysChanged = (days) async {
+      asked.add(days);
+      await DerivationEngine().runDays(_profile, days, force: true);
+    };
+    Future<num?> stored(String day) async =>
+        ((_payload((await LocalDb.dayResult(day))!)['scalars']
+            as Map)['calories'] as num?);
+    Future<Object?> method() async => (await db.query('metric_method',
+            where: "date = ? AND key = 'calories'", whereArgs: [_dayId]))
+        .single['class'];
+
+    final ours = await stored(_dayId), before3 = await stored('2026-10-03');
+    var cell = (await dayCells(_dayId))!['calories']!;
+    expect(cell['class'], 'ours');
+    expect(await method(), 'ours');
+
+    expect(await setOuraRingCalories(true), isTrue);
+    expect(asked.single, containsAll(_dayIds));
+    final ring = (await ouraActiveKcal(_ringId, _dayId))!;
+    expect(ring, isNot(closeTo(ours!, 1)));
+    expect(await stored(_dayId), closeTo(ring, 0.01));
+    expect(await stored('2026-10-03'), before3);
+    cell = (await dayCells(_dayId))!['calories']!;
+    expect(cell['class'], 'device');
+    expect(cell['value'], ring.round());
+    expect(await method(), 'device');
+
+    expect(await setOuraRingCalories(false), isTrue);
+    expect(await stored(_dayId), ours);
+    expect((await dayCells(_dayId))!['calories']!['class'], 'ours');
+    expect(await method(), 'ours');
+    await db.delete('observation',
+        where: 'vendor_key IN (?, ?)',
+        whereArgs: [kOuraMetCoveredKey, kOuraMetActiveKey]);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test("a strap's session on the ring's day is ours at 1 Hz; the night's "

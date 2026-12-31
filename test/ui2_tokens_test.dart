@@ -349,6 +349,7 @@ const _notComponents = {
   // device flags in the database, and opens a confirm sheet that re-derives.
   // Pumped off a real database by device_use_switch_test.dart.
   'DeviceUseSwitch',
+  'OuraRingCaloriesRow',
   // The double-tap picker. A Scaffold route whose whole content is decided by
   // what the OS answered to a method channel, so a gallery case would be a
   // photograph of a fixture rather than of the screen. Rendered instead by

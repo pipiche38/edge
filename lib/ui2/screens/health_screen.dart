@@ -1,3 +1,5 @@
+import '../../compute/inputs/oura_inputs.dart' show kOuraRingCaloriesPref;
+import '../../state/prefs.dart';
 import '../../integrations/doctor_report.dart';
 import '../../integrations/report_style.dart' show reportClock;
 import '../../state/clock_format.dart' show use24HourClock;
@@ -505,6 +507,8 @@ String _rowBlurb(AppLocalizations? l, String key, String blurb) =>
       'spo2' => l?.healthBlurbSpo2 ?? blurb,
       'steps' => l?.healthBlurbSteps ?? blurb,
       'active_min' => l?.healthBlurbActiveMin ?? blurb,
+      'calories' when Prefs.getBool(kOuraRingCaloriesPref, false) =>
+        l?.ouraRingKcalBlurb ?? blurb,
       'calories' => l?.healthBlurbCalories ?? blurb,
       'strain' => l?.healthBlurbStrain ?? blurb,
       'trimp' => l?.healthBlurbTrimp ?? blurb,

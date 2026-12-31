@@ -72,7 +72,8 @@ import 'inputs/garmin_inputs.dart'
         kOneHzRunGapSec,
         kWearableFamilies,
         methodFamily;
-import 'inputs/oura_inputs.dart' show kOuraFamily, ouraStrapOwnsNight;
+import 'inputs/oura_inputs.dart'
+    show kOuraFamily, kRingMetCalories, ouraDayKcal, ouraStrapOwnsNight;
 import 'inputs/raw_inputs.dart' show rawNightBlock;
 import 'inputs/ultrahuman_inputs.dart' show ultrahumanDayBlock;
 import 'hr_max.dart'
@@ -8322,6 +8323,7 @@ class DerivationEngine {
         liveStepsReal: liveSteps.total,
         liveStepsFromStrap: liveSteps.strap,
         wearableSteps: await wearableDaySteps(daySub, day.date),
+        ringKcal: await ouraDayKcal(daySub, day.date),
         counterProfile: counterProfile,
         counterWearing: counterWearing,
         // The same resolution's credited spans, so the walking-cadence term
@@ -8752,6 +8754,7 @@ class DerivationEngine {
                   'readiness_composite'] as Map?)?['provisional'] ==
               true,
           deviceHrvNight: deviceHrvNight(bundle),
+          deviceCalories: bundle['calories_source'] == kRingMetCalories,
           rawNight: bundle['raw_night']),
       // Absent tonight means gone: an earlier pass's device night RMSSD
       // must not outlive the readings that made it.
@@ -10600,6 +10603,9 @@ class DerivationEngine {
     int liveStepsReal = 0,
     int liveStepsFromStrap = 0,
     int? wearableSteps,
+    /// The ring's own active calories, to stand for the day's
+    /// (`ouraDayKcal`). Null = ours.
+    double? ringKcal,
     int dynHistoryDays = 0,
     List<List<int>> stepSpans = const [],
     /// This day's `sessions` rows (`LocalDb.sessionsInRange`), for the
@@ -10681,6 +10687,19 @@ class DerivationEngine {
         // includes session-sourced kcal.
         wake['calories_session_credit'] = credited;
       }
+    }
+    // The ring's own active calories, when the user chose them: in place of
+    // ours and of the workout credit above, not on top (its record runs
+    // through the workouts too). The day's total stays our basal plus them.
+    if (ringKcal != null) {
+      final basal = (wake['calories_basal'] as num?)?.toDouble();
+      wake['calories'] = ringKcal;
+      wake['calories_total'] = basal == null ? null : basal + ringKcal;
+      wake['calories_source'] = kRingMetCalories;
+      wake.remove('calories_walking');
+      wake.remove('calories_session_credit');
+      wake['absent_notes'] = {...?(wake['absent_notes'] as Map?)}
+        ..remove('calories');
     }
     // A day can't have less strain than a workout inside it. The two are
     // priced on different windows and baselines, and a logged strain-8 run
@@ -10818,7 +10837,13 @@ class DerivationEngine {
     final steps = (wake['steps'] as num?)?.toDouble();
     if (steps != null) scMap?['steps'] = steps;
     final caloriesTotal = (wake['calories_total'] as num?)?.toDouble();
-    if (caloriesTotal != null) scMap?['calories_total'] = caloriesTotal;
+    final ringMet = wake['calories_source'] == kRingMetCalories;
+    if (ringMet) bundle['calories_source'] = kRingMetCalories;
+    // With the ring's active calories an absent total is written too: one left
+    // from the pure pass would not be our basal plus them.
+    if (caloriesTotal != null || ringMet) {
+      scMap?['calories_total'] = caloriesTotal;
+    }
     // The TDEE block is published HERE, from the same `wakeDayEnergy` result
     // that produced the two scalars above. `_stepsAndEnergy` used to emit it
     // from a SECOND `ana.Calories.dailyEnergy` call of its own — differently
@@ -10851,13 +10876,13 @@ class DerivationEngine {
         'confidence': 0.5,
         'tier': 'ESTIMATE',
         'inputs_used': [
-          'hr_1hz',
+          ringMet ? kRingMetCalories : 'hr_1hz',
           'profile',
           if (walking > 0) 'live_coverage_pedometer',
           if (sessionCredit > 0) 'saved_session_calories',
         ],
         'note': 'total daily energy: Mifflin BMR floor over the covered day + '
-            'active Keytel surplus over the wake span (HR-flex)'
+            '${ringMet ? "the ring's own active calories (MET per minute)" : 'active Keytel surplus over the wake span (HR-flex)'}'
             '${walking > 0 ? ' + measured-cadence walking term '
                 '(Moore 2021, ${walking.round()} kcal)' : ''}'
             '${sessionCredit > 0 ? ' + workout-gap session calories '
@@ -13138,6 +13163,7 @@ class DerivationEngine {
       liveStepsReal: inp.liveStepsReal,
       liveStepsFromStrap: inp.liveStepsFromStrap,
       wearableSteps: inp.wearableSteps,
+      ringKcal: inp.ringKcal,
       counterProfile: inp.counterProfile,
       counterWearing: inp.counterWearing,
       dynHistoryDays: inp.dynHistoryDays,
@@ -13967,6 +13993,9 @@ class _DayBlocksInput {
   /// counter (`_writeSteps`). Read before the isolate, which has no handle.
   final int? wearableSteps;
 
+  /// The ring's own active calories for the day (`ouraDayKcal`), or null.
+  final double? ringKcal;
+
   /// The SAME resolution's credited spans, as `[startSec, endSec, steps]` —
   /// the walking-cadence energy term prices wake minutes off these (see
   /// `cadenceSpmForMinutes`). Credited, never raw rows, so a step the ladder
@@ -14047,6 +14076,7 @@ class _DayBlocksInput {
     this.counterWearing = Wearing.wrist,
     this.liveStepsFromStrap = 0,
     this.wearableSteps,
+    this.ringKcal,
     this.stepSpans = const [],
     required this.dynFloorG,
     required this.dynHistoryDays,

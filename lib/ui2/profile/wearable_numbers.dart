@@ -17,7 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../ble/adapters/_registry.dart'
-    show DeviceCategory, categoryOf, kBandRegistry, kThermometer;
+    show DeviceCategory, categoryOf, kBandRegistry, kOura, kThermometer;
 import '../../ble/garmin_link.dart' show GarminLink;
 import '../../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../../ble/night_stream.dart' show detailedRecordingCursor;
@@ -25,6 +25,7 @@ import '../../ble/polar_loop_link.dart' show PolarLoopLink;
 import '../../ble/session_link.dart' show SessionLink;
 import '../../compute/inputs/canonical.dart';
 import '../../compute/inputs/garmin_inputs.dart' show kHelioFamily, kPolarLoopFamily;
+import '../../compute/inputs/oura_inputs.dart' show kOuraRingCaloriesPref;
 import '../../compute/inputs/raw_inputs.dart';
 import '../../compute/inputs/validation_bands.dart' show kTruthBandRows;
 import '../../data/day_label.dart' show todayLabel;
@@ -936,6 +937,10 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
             const SizedBox(height: S.x5),
             _DetailedRecordingRow(w.adapter),
           ],
+          if (wearable && on && w.adapter == kOura.id) ...[
+            const SizedBox(height: S.x5),
+            const OuraRingCaloriesRow(),
+          ],
           if (wearable) ...[
             const SizedBox(height: S.x5),
             WearableUnlocks(w.adapter, always: true),
@@ -943,6 +948,42 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
         ]),
         );
       },
+    );
+  }
+}
+
+/// Switches the day's active calories to the ring's own record
+/// ([setOuraRingCalories]). The days it has are worked out again.
+class OuraRingCaloriesRow extends StatefulWidget {
+  const OuraRingCaloriesRow({super.key});
+
+  @override
+  State<OuraRingCaloriesRow> createState() => _OuraRingCaloriesRowState();
+}
+
+class _OuraRingCaloriesRowState extends State<OuraRingCaloriesRow> {
+  bool _busy = false;
+
+  Future<void> _flip(bool on) async {
+    setState(() => _busy = true);
+    try {
+      await setOuraRingCalories(on);
+    } catch (e) {
+      debugPrint('[devices] ring calories not switched: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final l = _l(c);
+    final on = Prefs.getBool(kOuraRingCaloriesPref, false);
+    return Surface(
+      pad: const EdgeInsets.symmetric(horizontal: S.x4),
+      child: SetRow(LucideIcons.flame, C.orange, l.ouraRingKcalTitle,
+          sub: _busy ? l.deviceUseWorking : l.ouraRingKcalSub,
+          toggle: on,
+          onTap: _busy ? null : () => unawaited(_flip(!on))),
     );
   }
 }

@@ -390,6 +390,59 @@ void main() {
       expect(bundle['movement'], isNotNull);
     });
 
+    test("the ring's own active calories take the place of ours and of the "
+        'workout credit, over the same basal', () {
+      ({Map<String, dynamic> bundle, Map<String, dynamic> scalars}) at(
+          double? kcal,
+          {Profile profile = older}) {
+        final bundle = <String, dynamic>{};
+        final scalars = <String, dynamic>{'calories_total': 9999.0};
+        DerivationEngine.applyDayActivity(
+          bundle: bundle,
+          scalars: scalars,
+          daySub: build(),
+          profile: profile,
+          sleepOnsetSec: sleepOnset,
+          sleepOffsetSec: sleepOffset,
+          dayStartSec: dayStart,
+          dayCalendarEndSec: dayEnd + 3600,
+          dataNowSec: dayEnd + 3600,
+          ringKcal: kcal,
+          sessions: [
+            {
+              'start_ts': dayEnd,
+              'end_ts': dayEnd + 1800,
+              'calories': 250.0,
+              'status': 'done',
+            }
+          ],
+        );
+        return (bundle: bundle, scalars: scalars);
+      }
+
+      final ours = at(null), ring = at(300);
+      expect(ours.bundle.containsKey('calories_source'), isFalse);
+      expect(ring.bundle['calories_source'], 'ring_met');
+      expect(ring.scalars['calories'], 300);
+      double basal(Map<String, dynamic> s) =>
+          (s['calories_total'] as double) - (s['calories'] as double);
+      expect(basal(ring.scalars), closeTo(basal(ours.scalars), 0.01));
+      final block = ring.bundle['calories_total'] as Map;
+      expect(block['active'], 300);
+      expect(block['inputs_used'], ['ring_met', 'profile']);
+      expect(ring.scalars['strain'], ours.scalars['strain']);
+
+      // A profile ours cannot be worked out from: the ring's stands alone, and
+      // a total that is not ours plus it does not stay.
+      final noSex = at(300,
+          profile: const Profile(
+              ageYears: 70, weightKg: 80, heightCm: 175, restingHrManual: 55));
+      expect(noSex.scalars['calories'], 300);
+      expect(noSex.scalars['calories_total'], isNull);
+      expect(noSex.bundle['absent_notes'], isNot(contains('calories')));
+      expect(noSex.bundle['absent_notes'], contains('calories_total'));
+    });
+
     group('workout-gap credit (Active Energy missed a session)', () {
       // The bug this covers: a workout scores its own calories through the
       // SEPARATE session pipeline, but the day trace above never reads

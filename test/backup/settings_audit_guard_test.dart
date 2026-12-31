@@ -15,7 +15,7 @@ const _mustTravel = {
   'theme_choice', 'locale_override', 'units_system', 'clock_format',
   'local_profile_json', 'onboarding_choice',
   'backup.cadence', 'gesture_double_tap', 'band.strap_name',
-  'health_sync', 'phone_steps', 'cycle_tracking_enabled', 'update_checks_enabled',
+  'health_sync', 'phone_steps', 'oura_ring_calories', 'cycle_tracking_enabled', 'update_checks_enabled',
   'nutrition.barcode_lookup', 'share.map_tiles.carto',
   'integration_weather_on', 'dev.mode',
   // The user's opt-in, with when it was given. Restored imports are fenced by
@@ -158,6 +158,7 @@ const _indirectKeys = <String, List<String>>{
   'lib/state/app_state.dart:key': ['band.hr_broadcast.AA:BB'],
   'lib/state/app_state.dart:_kHealthSync': ['health_sync'],
   'lib/state/app_state.dart:kSleepHmmStagesPref': ['sleep_hmm_stages'],
+  'lib/compute/inputs/canonical.dart:kOuraRingCaloriesPref': ['oura_ring_calories'],
   'lib/state/app_state.dart:kHabitRemindersKey': ['habit_reminders'],
   'lib/sync/paired_device.dart:_kWornOn': ['paired_worn_on'],
   'lib/sync/paired_device.dart:key': [

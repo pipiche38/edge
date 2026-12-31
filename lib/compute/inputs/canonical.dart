@@ -29,6 +29,7 @@ import '../../ble/adapters/oura.dart' show kOuraMetActiveKey, kOuraMetCoveredKey
 import '../../ble/adapters/signals.dart' show InputSignal;
 import '../../data/day_label.dart';
 import '../../data/db.dart';
+import '../../state/prefs.dart';
 import '../crossday_pipeline.dart' show buildCrossDayBundle;
 import '../derivation_engine.dart' show DerivationEngine, kAlgoVersion, runCancellableIsolate;
 import '../onehz_pipeline.dart' show kDeviceRmssdHrvSource;
@@ -388,6 +389,15 @@ Future<Map<String, bool>> _wearableShapedDays() async {
     }
   }
   return out;
+}
+
+/// Takes the day's active calories from the ring's own record, or from its
+/// heart rate again ([ouraDayKcal]), and re-derives the days it has.
+Future<bool> setOuraRingCalories(bool on) async {
+  if (!await Prefs.setBoolAcked(kOuraRingCaloriesPref, on)) return false;
+  final days = await _wearableDays();
+  if (days.isNotEmpty) await onWearableDaysChanged?.call(days);
+  return true;
 }
 
 /// Makes [deviceId] the active wearable (null = none) and re-derives the
@@ -1198,7 +1208,8 @@ const Set<String> kVendorNightSeriesKeys = {
 /// For a day derived from [family]'s data, the [SeriesMethod] each
 /// `metric_series` key is stored under: ours at the family's resolution
 /// unless its column says the row is the device's own value or our estimate,
-/// or [vendorNight] says the night's window was the device's own.
+/// or [vendorNight] says the night's window, or [deviceCalories] the day's
+/// active calories, were the device's own.
 /// Null for a family with no validated method (nothing is written).
 SeriesMethod Function(String key)? seriesMethodFor(
   String? family, {
@@ -1206,6 +1217,7 @@ SeriesMethod Function(String key)? seriesMethodFor(
   bool strapNight = false,
   bool provisionalReadiness = false,
   bool deviceHrvNight = false,
+  bool deviceCalories = false,
   Object? rawNight,
 }) {
   final fam = methodFamily(family);
@@ -1241,8 +1253,8 @@ SeriesMethod Function(String key)? seriesMethodFor(
       cls: MetricClass.estimated.name,
     ),
     _ when column != null &&
-        vendorNight &&
-        kVendorNightSeriesKeys.contains(key) => (
+        (vendorNight && kVendorNightSeriesKeys.contains(key) ||
+            deviceCalories && kSeriesKeyRow[key] == 'calories') => (
       method: 'device',
       family: 'device',
       cls: MetricClass.device.name,
