@@ -572,6 +572,37 @@ Future<bool> runHeadlessSync({BandLease? lease}) async {
 /// here no-ops when its device is not paired, so it is the one generic "sync
 /// what is paired" there is.
 Future<void> syncPairedSensors() async {
+  await syncPairedWearables();
+  // Thermometer and scales: same piggyback; each no-ops when unpaired and
+  // only reaches a device that happens to be awake and nearby.
+  // One call per paired row: a bare sync() only reaches the active/first row
+  // of an adapter, so a second scale never synced.
+  final rows = await LocalDb.deviceRows();
+  for (final link in SessionLink.all) {
+    try {
+      final ids = [
+        for (final r in rows)
+          if (r['adapter_id'] == link.entry.id &&
+              r['remote_id'] is String &&
+              (r['remote_id'] as String).isNotEmpty)
+            r['remote_id'] as String,
+      ];
+      if (ids.isEmpty) {
+        await link.sync();
+      } else {
+        for (final id in ids) {
+          await link.sync(remoteId: id);
+        }
+      }
+    } catch (e) {
+      debugPrint('[bgsync] ${link.entry.id} sync skipped: $e');
+    }
+  }
+}
+
+/// The rings and watches of [syncPairedSensors], without the thermometer and
+/// the scales: opening the app is no reason to go looking for those.
+Future<void> syncPairedWearables() async {
   // Piggyback paired sensors on the same OS wake window, after the band
   // work is fully done so neither can ever delay or interfere with WHOOP's
   // own timing. Both `sync()` calls already no-op when nothing is paired
@@ -646,31 +677,6 @@ Future<void> syncPairedSensors() async {
     await HelioStrapLink.instance.sync();
   } catch (e) {
     debugPrint('[bgsync] helio_strap sync skipped: $e');
-  }
-  // Thermometer and scales: same piggyback; each no-ops when unpaired and
-  // only reaches a device that happens to be awake and nearby.
-  // One call per paired row: a bare sync() only reaches the active/first row
-  // of an adapter, so a second scale never synced.
-  final rows = await LocalDb.deviceRows();
-  for (final link in SessionLink.all) {
-    try {
-      final ids = [
-        for (final r in rows)
-          if (r['adapter_id'] == link.entry.id &&
-              r['remote_id'] is String &&
-              (r['remote_id'] as String).isNotEmpty)
-            r['remote_id'] as String,
-      ];
-      if (ids.isEmpty) {
-        await link.sync();
-      } else {
-        for (final id in ids) {
-          await link.sync(remoteId: id);
-        }
-      }
-    } catch (e) {
-      debugPrint('[bgsync] ${link.entry.id} sync skipped: $e');
-    }
   }
 }
 
