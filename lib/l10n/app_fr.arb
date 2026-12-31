@@ -4926,6 +4926,8 @@
   "activityRoutineDeleteBody": "Les séances déjà faites sont conservées.",
   "wearableMethodRhrOwnBeats": "fréquence cardiaque au repos et ses propres intervalles battement à battement",
   "wearableMethodRawStages": "son mouvement et sa fréquence cardiaque, chaque seconde",
+  "ouraDayHrTitle": "Fréquence cardiaque en journée",
+  "ouraDayHrSub": "La bague mesure en continu pendant la journée. En pause de {from} à {to} pour enregistrer votre nuit. Gardez votre téléphone à proximité et l'application ouverte. Utilise plus de batterie de la bague.",
   "deviceDetailedTitle": "Enregistrement détaillé",
   "deviceDetailedDeviceSub": "Enregistre la fréquence cardiaque, les battements et le mouvement sur l'appareil, pour les phases de sommeil et la HRV. Utilise plus de batterie. Démarre et s'arrête à la prochaine synchronisation.",
   "deviceDetailedNightSub": "Reste connecté de 21 h à 10 h pour lire le mouvement et la fréquence cardiaque, pour les phases de sommeil. Gardez votre téléphone à proximité et l'application ouverte. Utilise plus de batterie.",

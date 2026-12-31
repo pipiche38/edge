@@ -593,7 +593,7 @@ class OuraAdapter extends BandAdapter {
   /// none can reach the database (AGENTS.md invariant 14). The beats come
   /// again with the history if the ring keeps them.
   ///
-  /// Only while someone is watching: a ring held in this mode overnight
+  /// Never through the night (`oura_day_hold.dart`): a ring held in this mode
   /// records far less of the night.
   Future<void> live(
     BandLink link, {

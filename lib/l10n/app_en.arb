@@ -20509,6 +20509,19 @@
   },
   "wearableMethodRhrOwnBeats": "resting heart rate and its own beat-to-beat intervals",
   "wearableMethodRawStages": "its movement and heart rate, every second",
+  "ouraDayHrTitle": "All-day heart rate",
+  "ouraDayHrSub": "Keeps the ring measuring during the day. Paused from {from} to {to} so it can record your night. Keep your phone nearby and the app running. Uses more of the ring's battery.",
+  "@ouraDayHrSub": {
+    "description": "{from} and {to} are clock times: the hours the ring is left alone in.",
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
   "deviceDetailedTitle": "Detailed recording",
   "deviceDetailedDeviceSub": "Records heart rate, beats and movement on the device, for sleep stages and HRV. Uses more of its battery. Starts and stops at the next sync.",
   "deviceDetailedNightSub": "Stays connected from 9 PM to 10 AM to read movement and heart rate, for sleep stages. Keep your phone nearby and the app running. Uses more battery.",

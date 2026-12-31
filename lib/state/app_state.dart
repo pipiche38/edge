@@ -58,6 +58,7 @@ import '../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../ble/garmin_link.dart' show GarminLink;
 import '../ble/sensor_firmware.dart';
 import '../ble/miband_link.dart' show MiBand234Link;
+import '../ble/oura_day_hold.dart';
 import '../ble/oura_link.dart' show OuraLink;
 import '../ble/pebble_link.dart' show PebbleLink;
 import '../ble/polar_loop_link.dart' show PolarLoopLink;
@@ -404,11 +405,21 @@ class AppState extends ChangeNotifier {
   /// front of the user: it holds the ring in its daytime mode, and a night in
   /// that mode is a night half recorded. Not during a workout either, whose
   /// figures would then rest on a ring in motion.
-  void _reconcileRingLive() => OuraLink.instance.wantLive(!_disposed &&
-      !_resetting &&
-      ringIsLiveSource &&
-      activeWorkout == null &&
-      _liveOwners().visibleLiveHrView);
+  ///
+  /// The day's hold ([OuraDayHold]) is the user's own choice, stands down for
+  /// the night by itself and shows nothing, so it goes on without a screen and
+  /// through a workout.
+  void _reconcileRingLive() {
+    final may = !_disposed && !_resetting && ringIsLiveSource;
+    final ring = OuraLink.instance;
+    ring.holdDay(may && OuraDayHold.instance.on ? _dayHoldAllowed : null);
+    ring.wantLive(may &&
+        activeWorkout == null &&
+        _liveOwners().visibleLiveHrView);
+  }
+
+  // One closure for good: the link compares it.
+  final bool Function() _dayHoldAllowed = OuraDayHold.instance.allowed;
 
   late final WorkoutController _workoutController = WorkoutController(
     user: () => user,
@@ -2420,6 +2431,7 @@ class AppState extends ChangeNotifier {
     }
 
     await bounded('workout sensors', _workoutController.discardForReset);
+    OuraLink.instance.holdDay(null);
     OuraLink.instance.wantLive(false);
     await bounded('oura', OuraLink.instance.stop);
     await bounded('ultrahuman', UltrahumanLink.instance.stop);
@@ -2968,6 +2980,7 @@ class AppState extends ChangeNotifier {
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
     OuraLink.instance.liveReading.addListener(_onRingReading);
     OuraLink.instance.syncing.addListener(notifyListeners);
+    OuraDayHold.instance.addListener(_reconcileRingLive);
     _workoutController.reconcilePending = true;
     // Cleared by the reconcile itself, not by start-up ending: `_init` catches
     // its own failures, and one that stopped before the reconcile has
@@ -3015,6 +3028,7 @@ class AppState extends ChangeNotifier {
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
     OuraLink.instance.liveReading.addListener(_onRingReading);
     OuraLink.instance.syncing.addListener(notifyListeners);
+    OuraDayHold.instance.addListener(_reconcileRingLive);
   }
 
   /// A Siri/Shortcuts App Intent (e.g. "start breathing") may have set a
@@ -3194,6 +3208,8 @@ class AppState extends ChangeNotifier {
     if (hrsId != null) _clearLiveHrTrace(hrsId);
     OuraLink.instance.liveReading.removeListener(_onRingReading);
     OuraLink.instance.syncing.removeListener(notifyListeners);
+    OuraDayHold.instance.removeListener(_reconcileRingLive);
+    OuraLink.instance.holdDay(null);
     OuraLink.instance.wantLive(false);
     PolarPmdLink.instance.reading.removeListener(_onPmdReading);
     final pmdId = _pmdTraceId;

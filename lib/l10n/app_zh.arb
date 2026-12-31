@@ -4926,6 +4926,8 @@
   "activityRoutineDeleteBody": "已完成的训练会保留。",
   "wearableMethodRhrOwnBeats": "静息心率和其自身的逐搏间期",
   "wearableMethodRawStages": "它每秒的活动和心率",
+  "ouraDayHrTitle": "全天心率",
+  "ouraDayHrSub": "戒指在白天持续测量。{from} 至 {to} 暂停，以便记录夜间睡眠。请将手机放在附近并保持应用运行。会消耗更多戒指电量。",
   "deviceDetailedTitle": "详细记录",
   "deviceDetailedDeviceSub": "在设备上记录心率、心跳和活动，用于睡眠分期和 HRV。会更耗电。下次同步时开始或停止。",
   "deviceDetailedNightSub": "21:00 至次日 10:00 保持连接以读取活动和心率，用于睡眠分期。请把手机放在附近并保持应用运行。会更耗电。",

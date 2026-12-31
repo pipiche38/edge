@@ -17,10 +17,11 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../ble/adapters/_registry.dart'
-    show DeviceCategory, categoryOf, kBandRegistry, kThermometer;
+    show DeviceCategory, categoryOf, kBandRegistry, kThermometer, kOura;
 import '../../ble/garmin_link.dart' show GarminLink;
 import '../../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../../ble/night_stream.dart' show detailedRecordingCursor;
+import '../../ble/oura_day_hold.dart';
 import '../../ble/polar_loop_link.dart' show PolarLoopLink;
 import '../../ble/session_link.dart' show SessionLink;
 import '../../compute/inputs/canonical.dart';
@@ -941,6 +942,10 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
             const SizedBox(height: S.x5),
             _DetailedRecordingRow(w.adapter),
           ],
+          if (wearable && on && w.adapter == kOura.id) ...[
+            const SizedBox(height: S.x5),
+            const OuraDayHeartRateRow(),
+          ],
           if (wearable) ...[
             const SizedBox(height: S.x5),
             WearableUnlocks(w.adapter, always: true),
@@ -948,6 +953,40 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
         ]),
         );
       },
+    );
+  }
+}
+
+/// Switches the ring's daytime heart rate (`ble/oura_day_hold.dart`), and says
+/// between which hours it leaves the ring to the night.
+class OuraDayHeartRateRow extends StatefulWidget {
+  const OuraDayHeartRateRow({super.key});
+
+  @override
+  State<OuraDayHeartRateRow> createState() => _OuraDayHeartRateRowState();
+}
+
+class _OuraDayHeartRateRowState extends State<OuraDayHeartRateRow> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(OuraDayHold.instance.refresh());
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final l = _l(c);
+    final hold = OuraDayHold.instance;
+    return ListenableBuilder(
+      listenable: hold,
+      builder: (c, _) => Surface(
+        pad: const EdgeInsets.symmetric(horizontal: S.x4),
+        child: SetRow(LucideIcons.heartPulse, C.teal, l.ouraDayHrTitle,
+            sub: l.ouraDayHrSub(formatClockMinute(hold.band.from ~/ 60),
+                formatClockMinute(hold.band.to ~/ 60)),
+            toggle: hold.on,
+            onTap: () => unawaited(hold.setOn(!hold.on))),
+      ),
     );
   }
 }

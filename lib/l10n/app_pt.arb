@@ -4912,6 +4912,8 @@
   "activityRoutineDeleteBody": "Os treinos que você já fez continuam salvos.",
   "wearableMethodRhrOwnBeats": "frequência cardíaca em repouso e os próprios intervalos entre batimentos",
   "wearableMethodRawStages": "o movimento e a frequência cardíaca dele, a cada segundo",
+  "ouraDayHrTitle": "Frequência cardíaca durante o dia",
+  "ouraDayHrSub": "O anel mede sem parar durante o dia. Em pausa das {from} às {to} para registar a noite. Mantém o telemóvel por perto e a aplicação aberta. Gasta mais bateria do anel.",
   "deviceDetailedTitle": "Gravação detalhada",
   "deviceDetailedDeviceSub": "Grava frequência cardíaca, batimentos e movimento no dispositivo, para as fases do sono e a HRV. Usa mais bateria. Começa e para na próxima sincronização.",
   "deviceDetailedNightSub": "Fica conectado das 21h às 10h para ler movimento e frequência cardíaca, para as fases do sono. Deixe o celular por perto e o app aberto. Usa mais bateria.",

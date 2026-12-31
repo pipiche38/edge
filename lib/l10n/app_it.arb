@@ -4926,6 +4926,8 @@
   "activityRoutineDeleteBody": "Gli allenamenti già fatti restano.",
   "wearableMethodRhrOwnBeats": "frequenza cardiaca a riposo e i suoi intervalli battito-battito",
   "wearableMethodRawStages": "il suo movimento e la frequenza cardiaca, ogni secondo",
+  "ouraDayHrTitle": "Frequenza cardiaca di giorno",
+  "ouraDayHrSub": "L'anello misura di continuo durante il giorno. In pausa dalle {from} alle {to} per registrare la notte. Tieni il telefono vicino e l'app aperta. Consuma più batteria dell'anello.",
   "deviceDetailedTitle": "Registrazione dettagliata",
   "deviceDetailedDeviceSub": "Registra frequenza cardiaca, battiti e movimento sul dispositivo, per le fasi del sonno e l'HRV. Consuma più batteria. Inizia e finisce alla prossima sincronizzazione.",
   "deviceDetailedNightSub": "Resta connesso dalle 21 alle 10 per leggere movimento e frequenza cardiaca, per le fasi del sonno. Tieni il telefono vicino e l'app aperta. Consuma più batteria.",

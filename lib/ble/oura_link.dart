@@ -541,32 +541,87 @@ class OuraLink {
   void wantLive(bool on) {
     if (_liveWanted == on) return;
     _liveWanted = on;
-    if (!on) {
-      _live?.stop();
-    } else if (!_liveLooping) {
+    _reconcileLive();
+  }
+
+  /// Hold the ring in the same mode through the day, whenever [allowed] says
+  /// so, with nobody watching: what it then measures comes with its history.
+  /// Null ends it.
+  void holdDay(bool Function()? allowed) {
+    if (_dayAllowed == allowed) return;
+    _dayAllowed = allowed;
+    _reconcileLive();
+  }
+
+  bool Function()? _dayAllowed;
+  bool get _sessionWanted => _liveWanted || (_dayAllowed?.call() ?? false);
+
+  void _reconcileLive() {
+    final live = _live;
+    if (live != null && !_sessionWanted) live.stop();
+    if (live != null && !live.stopped && _liveUp) {
+      // A session goes on under a screen that opened or closed.
+      _liveReading.value = _liveWanted ? const HrsReading() : null;
+    }
+    if (!(_wake?.isCompleted ?? true)) _wake!.complete();
+    if ((_liveWanted || _dayAllowed != null) && !_liveLooping) {
       unawaited(_liveLoop());
     }
   }
 
+  /// The running session has the ring in live mode.
+  bool _liveUp = false;
+
+  /// Ends the loop's pause early.
+  Completer<void>? _wake;
+
+  /// Between two looks at whether the day's hold may start, and between two
+  /// tries at a ring that is out of reach: a phone looking for it without a
+  /// break would pay for that.
+  @visibleForTesting
+  Duration dayRetry = const Duration(minutes: 2);
+
+  /// How often a running session asks whether it may go on.
+  @visibleForTesting
+  Duration dayCheck = const Duration(seconds: 30);
+
   Future<void> _liveLoop() async {
     _liveLooping = true;
+    var wasUp = false;
     try {
-      while (_liveWanted) {
-        if (!_busy && !ResetGate.active) {
+      while (_liveWanted || _dayAllowed != null) {
+        if (!_busy && !ResetGate.active && _sessionWanted) {
           final s = _live = _LiveSession();
           _busy = true;
+          wasUp = false;
+          final check = Timer.periodic(dayCheck, (_) {
+            if (_sessionWanted || s.stopped) return;
+            _sayLive('the day\'s heart rate stands down.');
+            s.stop();
+          });
           try {
             await (_liveSessionForTest?.call(s.until) ?? _runLive(s));
           } catch (e) {
             debugPrint('[oura] live heart rate failed: $e');
           } finally {
+            check.cancel();
+            wasUp = _liveUp;
+            _liveUp = false;
             _liveReading.value = null;
             _live = null;
             _busy = false;
             s.done.complete();
           }
         }
-        if (_liveWanted) await Future<void>.delayed(liveRetry);
+        final wake = _wake = Completer<void>();
+        // A session that was up and ended lost its link or gave way to a sync:
+        // back at once, a locked phone gives the app only seconds.
+        if (_liveWanted || wasUp) {
+          wasUp = false;
+          await Future<void>.delayed(liveRetry);
+        } else if (_dayAllowed != null) {
+          await wake.future.timeout(dayRetry, onTimeout: () {});
+        }
       }
     } finally {
       _liveLooping = false;
@@ -605,8 +660,10 @@ class OuraLink {
         if (key == null || gone()) return;
         _deviceId = _liveDeviceId = deviceId;
         try {
-          final link = await _openLink(remoteId);
-          if (link == null || gone()) return;
+          final link = await _openLink(remoteId,
+              waitUntil: _liveWanted ? null : s.until);
+          // The ring can come back hours later, in the middle of the night.
+          if (link == null || gone() || !_sessionWanted) return;
           await OuraAdapter(key: key, startCursorDs: 0).live(
             link,
             until: s.until,
@@ -617,27 +674,54 @@ class OuraLink {
             // Kept in the app's log: the mode the ring was found in, and
             // whether it was put back, are the first things to look at when a
             // night comes out thin.
-            log: (m) {
-              debugPrint('[oura] $m');
-              unawaited(FileLog.write('${DateTime.now()} [oura] $m'));
+            log: _sayLive,
+            onStarted: () {
+              _liveUp = true;
+              if (_liveWanted) _liveReading.value = const HrsReading();
             },
-            onStarted: () => _liveReading.value = const HrsReading(),
-            onBpm: (bpm) =>
-                _liveReading.value = HrsReading(bpm: bpm, atSec: _now()),
+            // Shown to a screen that asks, never to anything else.
+            onBpm: (bpm) {
+              if (_liveWanted) {
+                _liveReading.value = HrsReading(bpm: bpm, atSec: _now());
+              }
+            },
           );
         } finally {
           await stop();
         }
       });
 
+  void _sayLive(String m) {
+    debugPrint('[oura] $m');
+    unawaited(FileLog.write('${DateTime.now()} [oura] $m'));
+  }
+
   /// Connect to the ring, bond where the platform needs it, and find its
   /// characteristics. Null when it is not usable. The caller owns the
   /// teardown ([stop]), on every path.
-  Future<BandLink?> _openLink(String remoteId) async {
+  ///
+  /// With [waitUntil], a ring out of reach is waited for until that completes.
+  /// On iOS the system keeps the request and wakes the app when the ring is
+  /// back, where a timed one would die with the app's few seconds in the
+  /// background. The request itself returns at once, so no other device's
+  /// Bluetooth work waits behind it.
+  Future<BandLink?> _openLink(String remoteId,
+      {Future<void>? waitUntil}) async {
     final device = BluetoothDevice.fromId(remoteId);
     _device = device;
     await _awaitAdapterOn();
-    await device.connect(timeout: const Duration(seconds: 20));
+    if (waitUntil != null && Platform.isIOS) {
+      await device.connect(autoConnect: true, mtu: null);
+      final up = await Future.any([
+        device.connectionState
+            .firstWhere((c) => c == BluetoothConnectionState.connected)
+            .then((_) => true, onError: (Object _) => false),
+        waitUntil.then((_) => false),
+      ]);
+      if (!up) return null;
+    } else {
+      await device.connect(timeout: const Duration(seconds: 20));
+    }
     // Android: ensure an OS-level bond before any command. The ring
     // gates its commands behind an encrypted link, so an unbonded link
     // has the handshake and ACKs
@@ -1006,7 +1090,10 @@ class OuraLink {
     _device = null;
     if (d != null) {
       try {
-        await d.disconnect();
+        // A request still waiting for the ring is dropped at once, but iOS
+        // need not confirm it, and a locked phone has only seconds to ask
+        // again: no long wait for that answer.
+        await d.disconnect(timeout: d.isConnected ? 35 : 3);
       } catch (e) {
         // Observed, not blanket-swallowed: a disconnect that fails AFTER a
         // successful close/host teardown is "already gone"; one that fails
