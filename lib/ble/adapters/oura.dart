@@ -295,6 +295,7 @@ class OuraAdapter extends BandAdapter {
     // copy, kept alongside the parsed frame, and only on one frame per
     // notification. See `_collectBatch` for why re-deriving loses bytes.
     final inbox = Inbox<(int, OuraFrame, Uint8List?)>();
+    String? firmware;
     final sub = link.notify(kOuraNotifyChar).listen(
           (rec) {
             // Each frame goes on with its own bytes, so `raw_archive` holds
@@ -303,7 +304,15 @@ class OuraAdapter extends BandAdapter {
             // or a length running past the end) is dropped, not decoded.
             for (final bytes in splitOuraNotification(rec.$2)) {
               final f = parseOuraFrame(bytes);
-              if (f != null) inbox.add((rec.$1, f, bytes));
+              if (f == null) continue;
+              // Taken here, never through the inbox: everything that reaches a
+              // batch is archived, and this reply carries the ring's address.
+              final version = ouraFirmwareVersion(f);
+              if (version != null) {
+                firmware = version;
+              } else if (f.tag != 0x09) {
+                inbox.add((rec.$1, f, bytes));
+              }
             }
           },
           onDone: inbox.close,
@@ -367,6 +376,12 @@ class OuraAdapter extends BandAdapter {
             'Readings are stamped only if a stored anchor covers them.');
       }
 
+      // Not waited for: the answer is reported after the batch it arrives in,
+      // and a ring that never answers still syncs.
+      if (!await link.write(kOuraCommandChar, ouraCmdGetFirmware())) {
+        link.log('oura: firmware request refused.');
+      }
+
       var cursor = startCursorDs;
       var steps = 0;
       var polls = 0;
@@ -383,6 +398,10 @@ class OuraAdapter extends BandAdapter {
           return;
         }
         final got = await _collectBatch(link, inbox);
+        if (firmware != null) {
+          yield BandNote('firmware', firmware);
+          firmware = null;
+        }
         // No summary = the batch never ended. Leave the cursor put; the next
         // sync re-reads from the last confirmed boundary. `_collectBatch`
         // already logged why. The user-facing category: a protocol timeout /

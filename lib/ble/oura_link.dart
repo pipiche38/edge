@@ -84,6 +84,7 @@ import 'adapters/host.dart' show BandHost;
 import 'adapters/inbox.dart';
 import 'adapters/oura.dart';
 import 'ble_state.dart' show withSecondaryLinkSlot;
+import 'sensor_firmware.dart';
 
 /// Keychain items for this family's pairing keys; see [PairingKeyStore].
 const _keys = PairingKeyStore('oura_pairing_key', 'oura');
@@ -125,6 +126,9 @@ enum OuraSyncCategory {
 
 String _cursorItem(String deviceId) => 'oura_cursor_ds:$deviceId';
 String _anchorItem(String deviceId) => 'oura_anchor:$deviceId';
+
+/// The firmware version the ring last reported, so it is known before a sync.
+String ouraFirmwareItem(String deviceId) => 'oura_firmware:$deviceId';
 
 /// Where the key last sent to the ring at [remoteId] waits until that ring is
 /// paired. The ring may have taken it even when the pairing failed after that,
@@ -295,6 +299,18 @@ class OuraLink {
   /// identities. `remote_id` is the column that may change under the same row.
   static Future<Map<String, Object?>?> pairedRingRow() =>
       pairedRowOf(kOura.id);
+
+  /// Hand each ring in [rows] its stored firmware version ([ouraFirmwareItem])
+  /// until a sync reports one.
+  static Future<void> loadFirmware(List<Map<String, Object?>> rows) async {
+    for (final r in rows) {
+      final id = r['id'] as String;
+      if (r['adapter_id'] != kOura.id) continue;
+      final v = await LocalDb.getCursor(ouraFirmwareItem(id));
+      if (v == null || SensorFirmware.reports.value.containsKey(id)) continue;
+      SensorFirmware.record(id, v, adapterId: kOura.id);
+    }
+  }
 
   /// Every stored pairing key, for "delete everything", which removes the
   /// `device` rows [forgetRing] would need and so must drop the keys itself.
@@ -912,6 +928,16 @@ class OuraLink {
         // origin") so the clear is committed too, rather than the dead boot's
         // anchor surviving because nothing was written over it.
         _anchor = value is String ? value : '';
+      case 'firmware':
+        final deviceId = _deviceId;
+        if (deviceId != null &&
+            value is String &&
+            !ResetGate.changedSince(_resetGen)) {
+          unawaited(LocalDb.setCursor(ouraFirmwareItem(deviceId), value)
+              .catchError((Object e) {
+            debugPrint('[oura] firmware version not stored: $e');
+          }));
+        }
       case 'oura_cursor_stranded':
         // The bookmark points past everything the ring holds, which happens
         // when the ring reboots and its decisecond counter restarts below

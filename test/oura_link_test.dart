@@ -23,6 +23,7 @@ import 'package:openstrap_edge/ble/ble_state.dart'
 import 'package:openstrap_edge/ble/adapters/adapter.dart'
     show ReplayBandLink;
 import 'package:openstrap_edge/ble/oura_link.dart';
+import 'package:openstrap_edge/ble/sensor_firmware.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -175,6 +176,25 @@ void main() {
         reason: 'one row per frame, byte-exact');
     expect(r.archive.map((a) => a['reason']).toSet(),
         {'oura_evt_0x42', 'oura_evt_0x69'});
+  });
+
+  test('the firmware version is shown, kept for the next start, and its reply '
+      'never archived', () async {
+    addTearDown(SensorFirmware.clear);
+    final reply = _hex('0912' '020100' '03070c' '010001' '05000c' '000000000000');
+    final r = await _run([
+      [reply, _event(kOuraEvtTimeSync, 1000, _syncBody(1782043215)), _summary(1, 0)]
+    ]);
+    expect(r.writes, contains(ouraCmdGetFirmware()));
+    expect(SensorFirmware.reports.value[_deviceId], '3.7.12');
+    expect(r.archive.map((a) => a['reason']), ['oura_evt_0x42'],
+        reason: 'the reply carries the address of the ring');
+    // A new start of the app: nothing reported yet, the stored one stands in.
+    SensorFirmware.clear();
+    await OuraLink.loadFirmware([
+      {'id': _deviceId, 'adapter_id': 'oura'}
+    ]);
+    expect(SensorFirmware.reports.value[_deviceId], '3.7.12');
   });
 
   test('bytes the frames do not fill are no second frame, and the archive '
@@ -407,9 +427,9 @@ void main() {
       ],
     ]);
     expect(r.writes, isNotEmpty);
-    // The four builders in the protocol package's Oura wire format, and nothing
+    // The five builders in the protocol package's Oura wire format, and nothing
     // else — a new tag here means someone added a builder, go and read which one.
-    const built = {0x2f, 0x1c, 0x12, 0x10};
+    const built = {0x2f, 0x1c, 0x12, 0x10, 0x08};
     for (final w in r.writes) {
       expect(built, contains(w.first),
           reason: 'unbuilt command tag 0x${w.first.toRadixString(16)}');
@@ -420,6 +440,7 @@ void main() {
         0x2f when w[2] == 0x2b => ouraCmdAuthNonce(),
         0x2f => ouraCmdAuthenticate(w.sublist(3)),
         0x1c => ouraCmdSetNotifyFlags(w[2]),
+        0x08 => ouraCmdGetFirmware(),
         0x12 => ouraCmdSyncTime(
             w[2] | (w[3] << 8) | (w[4] << 16) | (w[5] << 24),
             tzHalfHours: w[10],

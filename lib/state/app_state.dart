@@ -657,6 +657,7 @@ class AppState extends ChangeNotifier {
       for (final r in rows)
         if (r['id'] != LocalDb.kPrimaryDeviceId) r,
     ];
+    await OuraLink.loadFirmware(_sensors);
     final ids = [for (final r in _sensors) r['id'] as String];
     final kept = (await flagOnOrPrimary(ids)).toSet();
     _flagOffSensorIds = {...ids}.difference(kept);
