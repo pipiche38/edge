@@ -630,6 +630,66 @@ class OuraLink {
         }
       });
 
+  /// Ask the ring how its switchable features are set, after setting [set]
+  /// when given. Null when the ring could not be asked: none paired, a sync
+  /// has it, or it is out of reach. A live heart rate session gives way and
+  /// comes back, as for a sync.
+  Future<Map<int, OuraFeatureStatus>?> features(
+      {({int feature, bool on})? set}) async {
+    final fake = featuresForTest;
+    if (fake != null) return fake(set);
+    final live = _live;
+    if (live != null) {
+      live.stop();
+      await live.done.future;
+    }
+    if (_busy || ResetGate.active) return null;
+    _busy = true;
+    try {
+      return await withSecondaryLinkSlot(() async {
+        // Read here, not before the wait for a slot: a re-pair or a forget can
+        // land in between.
+        final forgets = _forgets;
+        final gen = ResetGate.generation;
+        final row = await pairedRingRow();
+        final deviceId = row?['id'] as String?;
+        final remoteId = row?['remote_id'] as String?;
+        if (deviceId == null ||
+            deviceId == LocalDb.kPrimaryDeviceId ||
+            remoteId == null ||
+            remoteId.isEmpty) {
+          return null;
+        }
+        final key = await _readKey(deviceId);
+        bool gone() => _forgets != forgets || ResetGate.changedSince(gen);
+        if (key == null || gone()) return null;
+        _deviceId = deviceId;
+        try {
+          final link = await _openLink(remoteId);
+          if (link == null || gone()) return null;
+          return await OuraAdapter(key: key, startCursorDs: 0)
+              .features(link, set: set, log: (m) {
+            debugPrint('[oura] $m');
+            // A setting kept on the ring: what was asked and answered stays
+            // in the app's log.
+            unawaited(FileLog.write('${DateTime.now()} [oura] $m'));
+          });
+        } finally {
+          await stop();
+        }
+      });
+    } catch (e) {
+      debugPrint('[oura] features not read: $e');
+      return null;
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @visibleForTesting
+  Future<Map<int, OuraFeatureStatus>?> Function(({int feature, bool on})? set)?
+      featuresForTest;
+
   /// Connect to the ring, bond where the platform needs it, and find its
   /// characteristics. Null when it is not usable. The caller owns the
   /// teardown ([stop]), on every path.

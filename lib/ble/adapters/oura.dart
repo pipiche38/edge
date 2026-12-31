@@ -702,6 +702,52 @@ class OuraAdapter extends BandAdapter {
     }
   }
 
+  /// How the ring's switchable features are set, by feature, after setting
+  /// [set] when given. Null when the ring refused or did not answer the login;
+  /// a feature it says nothing about is not in the answer. What is returned is
+  /// always read back from the ring, never what was asked for.
+  Future<Map<int, OuraFeatureStatus>?> features(BandLink link,
+      {({int feature, bool on})? set, void Function(String message)? log}) async {
+    final say = log ?? link.log;
+    final inbox = Inbox<(int, OuraFrame, Uint8List?)>();
+    final sub = link.notify(kOuraNotifyChar).listen((rec) {
+      for (final bytes in splitOuraNotification(rec.$2)) {
+        final f = parseOuraFrame(bytes);
+        // Replies only: history events are the drain's, not ours.
+        if (f != null && f.tag == 0x2f) inbox.add((rec.$1, f, null));
+      }
+    }, onDone: inbox.close, onError: (Object _) => inbox.close());
+    try {
+      if (await _login(link, inbox) != _AuthOutcome.ok) return null;
+      if (set != null) {
+        if (!await link.write(
+            kOuraCommandChar, ouraCmdSetFeature(set.feature, on: set.on))) {
+          return null;
+        }
+        final reply = await inbox.firstWhere(
+            (r) => ouraFeatureSetResult(r.$2)?.feature == set.feature,
+            replyTimeout);
+        final result =
+            reply == null ? null : ouraFeatureSetResult(reply.$2)!.result;
+        say('oura: feature ${set.feature} asked ${set.on ? 'on' : 'off'}, '
+            'result ${result ?? 'none'}.');
+      }
+      final out = <int, OuraFeatureStatus>{};
+      for (final id in kOuraSwitchableFeatures) {
+        if (!await link.write(kOuraCommandChar, ouraCmdGetFeature(id))) break;
+        final reply = await inbox.firstWhere(
+            (r) => ouraFeatureStatus(r.$2)?.feature == id, replyTimeout);
+        if (reply == null) continue;
+        final st = out[id] = ouraFeatureStatus(reply.$2)!;
+        say('oura: feature $id mode ${st.mode}, status ${st.status}, '
+            'state ${st.state}.');
+      }
+      return out;
+    } finally {
+      await sub.cancel();
+    }
+  }
+
   /// Nonce, encrypt, answer. [ok] is the only way a session may carry on —
   /// a session that continues unauthenticated gets `auth required` to every
   /// command and looks identical to a dead link. [refused] is the ring's

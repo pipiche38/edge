@@ -17,7 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../ble/adapters/_registry.dart'
-    show DeviceCategory, categoryOf, kBandRegistry, kThermometer;
+    show DeviceCategory, categoryOf, kBandRegistry, kOura, kThermometer;
 import '../../ble/garmin_link.dart' show GarminLink;
 import '../../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../../ble/night_stream.dart' show detailedRecordingCursor;
@@ -38,6 +38,7 @@ import '../../state/vitals_only.dart';
 import '../screens/detail_load.dart';
 import '../screens/home_screen.dart' show thousands, unitsOf;
 import '../ui2.dart';
+import 'oura_features.dart';
 import 'profile.dart';
 
 /// The two presentation settings, read synchronously off [Prefs] and
@@ -935,6 +936,16 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
           if (wearable && on && kRawFamilies.contains(w.adapter)) ...[
             const SizedBox(height: S.x5),
             _DetailedRecordingRow(w.adapter),
+          ],
+          if (wearable && on && w.adapter == kOura.id) ...[
+            const SizedBox(height: S.x5),
+            Surface(
+              pad: const EdgeInsets.symmetric(horizontal: S.x4),
+              child: SetRow(LucideIcons.slidersHorizontal, C.purple,
+                  l.ouraFeaturesTitle,
+                  sub: l.ouraFeaturesSub,
+                  onTap: () => goto(c, const OuraFeaturesScreen())),
+            ),
           ],
           if (wearable) ...[
             const SizedBox(height: S.x5),
