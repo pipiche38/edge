@@ -94,6 +94,7 @@ class LiveHrCard extends StatelessWidget {
         connected: c.select<AppState, bool>((a) => a.isConnected),
         ring: c.select<AppState, bool>((a) => a.ringIsLiveSource),
         ringUp: c.select<AppState, bool>((a) => a.ringLiveUp),
+        ringSyncing: c.select<AppState, bool>((a) => a.ringSyncing),
       );
     }
 
@@ -209,7 +210,8 @@ class LiveHrCard extends StatelessWidget {
       {required bool paired,
       required bool connected,
       bool ring = false,
-      bool ringUp = false}) {
+      bool ringUp = false,
+      bool ringSyncing = false}) {
     final seconds = AppState.liveHrMaxAge.inSeconds;
     if (ring) {
       return StatusCard(
@@ -217,7 +219,9 @@ class LiveHrCard extends StatelessWidget {
         ringUp
             ? l?.liveHrNoRecentBeatWhy(seconds) ??
                 'No beat in the last $seconds seconds.'
-            : l?.liveHrRingConnectingWhy ?? 'Connecting to your ring.',
+            : ringSyncing
+                ? l?.devicesSyncingTheRing ?? 'Syncing the ring…'
+                : l?.liveHrRingConnectingWhy ?? 'Connecting to your ring.',
         fix: ringUp
             ? l?.liveHrRingStreamingFix ??
                 'The ring sends beats while it is on your finger, this screen '

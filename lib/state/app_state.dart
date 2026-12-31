@@ -397,6 +397,9 @@ class AppState extends ChangeNotifier {
   /// Whether the ring's live session is up, beat or not.
   bool get ringLiveUp => OuraLink.instance.liveReading.value != null;
 
+  /// Whether a sync has the ring; the live session waits for it.
+  bool get ringSyncing => OuraLink.instance.syncing.value;
+
   /// Live heart rate from the ring, only while a screen that shows it is in
   /// front of the user: it holds the ring in its daytime mode, and a night in
   /// that mode is a night half recorded. Not during a workout either, whose
@@ -2953,6 +2956,7 @@ class AppState extends ChangeNotifier {
     // reach liveHr/the live trace at all (arm/disarm alone don't feed it).
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
     OuraLink.instance.liveReading.addListener(_onRingReading);
+    OuraLink.instance.syncing.addListener(notifyListeners);
     _workoutController.reconcilePending = true;
     // Cleared by the reconcile itself, not by start-up ending: `_init` catches
     // its own failures, and one that stopped before the reconcile has
@@ -2999,6 +3003,7 @@ class AppState extends ChangeNotifier {
     HrsLink.instance.reading.addListener(_onHrsReading);
     PolarPmdLink.instance.reading.addListener(_onPmdReading);
     OuraLink.instance.liveReading.addListener(_onRingReading);
+    OuraLink.instance.syncing.addListener(notifyListeners);
   }
 
   /// A Siri/Shortcuts App Intent (e.g. "start breathing") may have set a
@@ -3177,6 +3182,7 @@ class AppState extends ChangeNotifier {
     _hrsTraceId = null;
     if (hrsId != null) _clearLiveHrTrace(hrsId);
     OuraLink.instance.liveReading.removeListener(_onRingReading);
+    OuraLink.instance.syncing.removeListener(notifyListeners);
     OuraLink.instance.wantLive(false);
     PolarPmdLink.instance.reading.removeListener(_onPmdReading);
     final pmdId = _pmdTraceId;

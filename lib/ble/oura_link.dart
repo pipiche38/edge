@@ -76,6 +76,7 @@ import 'package:openstrap_protocol/openstrap_protocol.dart';
 import '../compute/inputs/canonical.dart' show adoptPairedWearable, pairedRowOf;
 import '../data/db.dart';
 import '../data/models.dart' show ArchiveRecord;
+import '../sync/file_log.dart';
 import '../sync/paired_device.dart' show cleanDeviceLabel;
 import '../sync/reset_gate.dart';
 import 'adapters/_registry.dart';
@@ -503,12 +504,18 @@ class OuraLink {
     }
     if (_busy) return false;
     _busy = true;
+    _syncing.value = true;
     try {
       return await _sync();
     } finally {
       _busy = false;
+      _syncing.value = false;
     }
   }
+
+  /// Whether a sync has the ring, which a live session then waits for.
+  ValueListenable<bool> get syncing => _syncing;
+  final ValueNotifier<bool> _syncing = ValueNotifier(false);
 
   /// The ring's heart rate right now: null when no live session is up, empty
   /// while one is up and has no beat yet.
@@ -571,6 +578,8 @@ class OuraLink {
   set liveSessionForTest(Future<void> Function(Future<void> until)? f) =>
       _liveSessionForTest = f;
   @visibleForTesting
+  void debugSyncing(bool on) => _syncing.value = on;
+  @visibleForTesting
   void debugLiveReading(String deviceId, HrsReading? r) {
     _liveDeviceId = deviceId;
     _liveReading.value = r;
@@ -601,6 +610,13 @@ class OuraLink {
           await OuraAdapter(key: key, startCursorDs: 0).live(
             link,
             until: s.until,
+            // Kept in the app's log: the mode the ring was found in, and
+            // whether it was put back, are the first things to look at when a
+            // night comes out thin.
+            log: (m) {
+              debugPrint('[oura] $m');
+              unawaited(FileLog.write('${DateTime.now()} [oura] $m'));
+            },
             onStarted: () => _liveReading.value = const HrsReading(),
             onBpm: (bpm) =>
                 _liveReading.value = HrsReading(bpm: bpm, atSec: _now()),

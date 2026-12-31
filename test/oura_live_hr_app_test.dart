@@ -63,6 +63,14 @@ void main() {
     expect(find.textContaining('Connecting to your ring'), findsOneWidget);
     expect(find.textContaining('No band is paired'), findsNothing);
 
+    // Waiting for a sync is not connecting, and the card says which.
+    ring.debugSyncing(true);
+    await t.pump();
+    expect(find.textContaining('Syncing the ring'), findsOneWidget);
+    ring.debugSyncing(false);
+    await t.pump();
+    expect(find.textContaining('Connecting to your ring'), findsOneWidget);
+
     app.retainLiveHrView();
     await settle();
     expect(open, 1);

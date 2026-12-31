@@ -591,8 +591,10 @@ class OuraAdapter extends BandAdapter {
     required Future<void> until,
     required void Function(int bpm) onBpm,
     void Function()? onStarted,
+    void Function(String message)? log,
     Duration keepAlive = liveKeepAlive,
   }) async {
+    final say = log ?? link.log;
     final inbox = Inbox<(int, OuraFrame, Uint8List?)>();
     final ended = Completer<void>();
     void end() {
@@ -640,21 +642,21 @@ class OuraAdapter extends BandAdapter {
           (r) => ouraDaytimeHrMode(r.$2) != null, replyTimeout));
       if (mode == null) {
         // Not guessed: without it the ring could not be put back.
-        link.log('oura: the ring did not say its heart rate mode; not live.');
+        say('oura: the ring did not say its heart rate mode; not live.');
         return;
       }
       if (asked) return;
       final was = ouraDaytimeHrMode(mode.$2)!;
       // Still live from a session that was cut: that is not its own mode.
       restore = was >= kOuraDaytimeHrLive ? kOuraDaytimeHrAutomatic : was;
-      link.log('oura: live heart rate on (mode was $was).');
+      say('oura: live heart rate on (mode was $was).');
       onStarted?.call();
       while (!ended.isCompleted) {
         if (!await link.write(kOuraCommandChar,
                 ouraCmdSetDaytimeHrMode(kOuraDaytimeHrLive)) ||
             !await link.write(
                 kOuraCommandChar, ouraCmdSubscribeDaytimeHr(true))) {
-          link.log('oura: live heart rate request refused.');
+          say('oura: live heart rate request refused.');
           break;
         }
         await ended.future.timeout(keepAlive, onTimeout: () {});
@@ -665,7 +667,7 @@ class OuraAdapter extends BandAdapter {
             kOuraCommandChar, ouraCmdSubscribeDaytimeHr(false));
         final back = await link.write(
             kOuraCommandChar, ouraCmdSetDaytimeHrMode(restore));
-        link.log(off && back
+        say(off && back
             ? 'oura: live heart rate off, mode back to $restore.'
             : 'oura: live heart rate could not be turned off; the ring drops '
                 'out of it by itself.');
