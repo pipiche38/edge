@@ -61,7 +61,8 @@ import '../compute/inputs/garmin_inputs.dart' show kHrCadenceSec;
 import '../compute/inputs/raw_inputs.dart'
     show kRawFamilies, kSeparateBeatFamilies;
 import '../compute/manual_session.dart' show sampleSpansSec;
-import '../compute/vendor_sleep.dart' show VendorEpoch, VendorNight;
+import '../compute/vendor_sleep.dart'
+    show VendorEpoch, VendorNight, kRingBedWindowSource;
 import 'journal_fields.dart';
 import 'live_coverage_policy.dart';
 import '../compute/step_calibration_fit.dart';
@@ -3916,6 +3917,9 @@ class LocalDb {
     required bool wholeNights,
   }) async {
     if (epochs.isEmpty) return;
+    if (source == kRingBedWindowSource) {
+      return _putRingBedWindows(epochs, deviceId: deviceId);
+    }
     final sorted = [...epochs]..sort((a, b) => a.startSec.compareTo(b.startSec));
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final db = await instance;
@@ -3961,8 +3965,13 @@ class LocalDb {
           final prior = await txn.rawQuery(
             'SELECT night_onset_ts FROM vendor_sleep_epoch '
             'WHERE device_id = ? AND end_ts >= ? AND +start_ts < ? '
-            'ORDER BY end_ts DESC LIMIT 1',
-            [deviceId, e.startSec - _kVendorNightChainSec, e.startSec],
+            'AND source <> ? ORDER BY end_ts DESC LIMIT 1',
+            [
+              deviceId,
+              e.startSec - _kVendorNightChainSec,
+              e.startSec,
+              kRingBedWindowSource,
+            ],
           );
           onset = prior.isEmpty
               ? e.startSec
@@ -3993,15 +4002,68 @@ class LocalDb {
     };
   }
 
-  /// Every banked vendor night whose onset is in [[fromSec], [toSec]).
+  /// Bank a ring's bed windows ([kRingBedWindowSource]), each a night alone.
+  /// A window it overlaps is an earlier statement of the same night and goes;
+  /// one that overlaps the ring's own stages is not stored, they say more.
+  static Future<void> _putRingBedWindows(
+    List<VendorEpoch> windows, {
+    required String deviceId,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final db = await instance;
+    await db.transaction((txn) async {
+      for (final w in windows) {
+        const overlaps = 'device_id = ? AND +start_ts < ? AND end_ts > ?';
+        final at = [deviceId, w.endSec, w.startSec, kRingBedWindowSource];
+        final staged = await txn.query('vendor_sleep_epoch',
+            columns: ['start_ts'],
+            where: '$overlaps AND source <> ?',
+            whereArgs: at,
+            limit: 1);
+        if (staged.isNotEmpty) continue;
+        await txn.delete('vendor_sleep_epoch',
+            where: '$overlaps AND source = ?', whereArgs: at);
+        await txn.insert('vendor_sleep_epoch', {
+          'device_id': deviceId,
+          'night_onset_ts': w.startSec,
+          'start_ts': w.startSec,
+          'end_ts': w.endSec,
+          'stage': w.stage,
+          'source': kRingBedWindowSource,
+          'decoded_at': now,
+        });
+      }
+    });
+  }
+
+  /// [deviceId]'s bed windows that lie in [[fromSec], [toSec]], oldest first.
+  static Future<List<({int startSec, int endSec})>> ringBedWindows(
+      String deviceId, int fromSec, int toSec) async {
+    final db = await instance;
+    return [
+      for (final r in await db.query('vendor_sleep_epoch',
+          columns: ['start_ts', 'end_ts'],
+          where: 'device_id = ? AND source = ? AND start_ts >= ? '
+              'AND end_ts <= ?',
+          whereArgs: [deviceId, kRingBedWindowSource, fromSec, toSec],
+          orderBy: 'start_ts'))
+        (
+          startSec: (r['start_ts'] as num).toInt(),
+          endSec: (r['end_ts'] as num).toInt(),
+        ),
+    ];
+  }
+
+  /// Every banked vendor night whose onset is in [[fromSec], [toSec]). A bed
+  /// window alone ([ringBedWindows]) is not one.
   static Future<List<VendorNight>> vendorSleepNights(
       int fromSec, int toSec) async {
     final db = await instance;
     final rows = await db.rawQuery(
       'SELECT * FROM vendor_sleep_epoch '
-      'WHERE night_onset_ts >= ? AND night_onset_ts < ? '
+      'WHERE night_onset_ts >= ? AND night_onset_ts < ? AND source <> ? '
       'ORDER BY device_id, night_onset_ts, start_ts',
-      [fromSec, toSec],
+      [fromSec, toSec, kRingBedWindowSource],
     );
     final out = <VendorNight>[];
     String? key;

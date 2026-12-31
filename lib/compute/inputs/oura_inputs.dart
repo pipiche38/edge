@@ -20,10 +20,20 @@
 //     from its nights.
 //   * its stage minutes, RMSSD and SpO2 (`observation`) -> [kDeviceValueSlot],
 //     served beside ours, never read here.
+//   * its bed window (`vendor_sleep_epoch`, [kRingBedWindowSource]) -> the
+//     bounds of a night it staged none of, ahead of the HR-led window.
+//   * its MET per minute (`observation`) -> its active calories, served beside
+//     ours ([ouraActiveKcal]).
 // Its steps, motion and raw PPG are banked verbatim in `raw_archive` and not
 // decoded, so the rows resting on them are unavailable with [Why.notDecoded].
 // None of it has met a real ring (rule R6): the flag stays off by default.
 
+import 'dart:convert';
+
+import 'package:openstrap_analytics/onehz.dart' show Calories;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../ble/adapters/oura.dart' show kOuraMetActiveKey, kOuraMetCoveredKey;
 import '../../data/day_label.dart';
 import '../../data/db.dart';
 import '../substrate.dart';
@@ -224,11 +234,99 @@ Future<Map<String, int>> ouraRecTsMaxByDay(String deviceId) async {
   return out;
 }
 
-/// Our night off the ring's HR alone over `[from, to]`, for a night the
-/// ring staged none of: the HR-led window ([hrLedWindow]) as one epoch of
-/// sleep, unstaged, after the ring's own night and only where that one is
-/// not. Null with no sustained dip.
+/// The shortest bed window that is a night rather than a rest, and the share
+/// of its [kHrCadenceSec] buckets that must hold a heart rate: a window is
+/// only two times, and says nothing if the ring was not on a finger in it.
+const int kOuraBedMinSec = 3600;
+const double kOuraBedMinHrShare = 0.5;
+
+/// The longest of the ring's own bed windows in `[from, to]` it measured a
+/// heart rate through ([kOuraBedMinHrShare]), or null. Some firmware sends
+/// this window and no hypnogram at all.
+Future<({int startSec, int endSec})?> ouraBedWindow(
+    String deviceId, int from, int to) async {
+  final c = kHrCadenceSec[kOuraFamily]!;
+  ({int startSec, int endSec})? best;
+  for (final w in await LocalDb.ringBedWindows(deviceId, from, to)) {
+    final len = w.endSec - w.startSec;
+    if (len < kOuraBedMinSec ||
+        (best != null && len <= best.endSec - best.startSec)) {
+      continue;
+    }
+    final sub = await ouraSubstrate(deviceId, w.startSec, w.endSec - 1);
+    final read = {
+      for (var i = 0; i < sub.length; i++)
+        if (sub.hr[i] > 0) (sub.tsSec[i] - w.startSec) ~/ c,
+    };
+    if (read.length >= len / c * kOuraBedMinHrShare) best = w;
+  }
+  return best;
+}
+
+/// The least of the day so far the ring's activity records must cover before
+/// their sum is a day's: under half, it is mostly unknown, not mostly rest.
+const double kOuraMetMinCover = 0.5;
+
+/// Ring [deviceId]'s active calories on [date], off its own MET per minute and
+/// the profile's weight, or null: no record, no weight, or too little of the
+/// day covered. Display only, like every value read off `observation`.
+///
+/// A record read again after a new clock set lands a few seconds off its first
+/// copy, so it does not replace it. Records are minutes long: two that start
+/// their last minute within 30 s of each other are one, and count once.
+Future<double?> ouraActiveKcal(String deviceId, String date) async {
+  final lo = localDayStartSec(date);
+  if (lo == null) return null;
+  final sum = {kOuraMetCoveredKey: 0.0, kOuraMetActiveKey: 0.0};
+  final last = <String, int>{};
+  final rows = [...await LocalDb.observationsForDay(date)]
+    ..sort((a, b) => (a['ts_ms'] as int).compareTo(b['ts_ms'] as int));
+  for (final o in rows) {
+    final key = o['vendor_key'];
+    final v = o['value'];
+    if (o['device_id'] != deviceId || !sum.containsKey(key) || v is! num) {
+      continue;
+    }
+    final t = o['ts_ms'] as int;
+    if (t - (last[key] ?? -30000) < 30000) continue;
+    last[key as String] = t;
+    sum[key] = sum[key]! + v;
+  }
+  final end = last[kOuraMetCoveredKey];
+  if (end == null) return null;
+  final soFar = end / 60000 + 1 - lo / 60;
+  // A day already over is judged whole: records missing at its end are gaps.
+  final next = localDayStartSec(
+      dayLabelOf(DateTime.fromMillisecondsSinceEpoch((lo + 36 * 3600) * 1000)));
+  final span = date == todayLabel() || next == null ? soFar : (next - lo) / 60;
+  if (sum[kOuraMetCoveredKey]! < span * kOuraMetMinCover) return null;
+  final raw =
+      (await SharedPreferences.getInstance()).getString('local_profile_json');
+  if (raw == null) return null;
+  final Object? kg;
+  try {
+    kg = (jsonDecode(raw) as Map)['weight_kg'];
+  } catch (_) {
+    return null; // an unreadable profile is no weight
+  }
+  return Calories.activeKcalFromMetMinutes(
+      sum[kOuraMetActiveKey]!, kg is num ? kg.toDouble() : null);
+}
+
+/// Our night over `[from, to]`, for a night the ring staged none of: its own
+/// bed window ([ouraBedWindow]), or with none the HR-led window
+/// ([hrLedWindow]), as one epoch of sleep, unstaged, after the ring's own
+/// night and only where that one is not. Null with neither.
 Future<VendorNight?> ouraNight(String deviceId, int from, int to) async {
+  final bed = await ouraBedWindow(deviceId, from, to);
+  if (bed != null) {
+    return VendorNight(
+      deviceId: deviceId,
+      source: kHrWindowNightSource,
+      decodedAtSec: bed.endSec,
+      epochs: [VendorEpoch(bed.startSec, bed.endSec, 'light')],
+    );
+  }
   final sub = await sparseHrSubstrate(kOuraFamily, deviceId, from, to);
   if (sub.isEmpty) return null;
   final w = hrLedWindow(sub.tsSec, sub.hr, kHrCadenceSec[kOuraFamily]!);
@@ -285,6 +383,7 @@ final Map<String, Cell> kOuraColumn = {
   'respiratory_rate': Cell(
     ours: (d, _) => scalar(d, 'resp_rate'),
     ourMethod: kRrRingMethod,
+    device: 'resp_rate',
     reason: Why.needsBeats,
   ),
   'spo2': Cell(device: 'spo2', reason: Why.noDeviceSpo2),
@@ -316,14 +415,14 @@ final Map<String, Cell> kOuraColumn = {
   // ponytail: serve a strap's once beats carry their source into the night.
   'irregular_rhythm': const Cell(reason: Why.beatsNotSeparated),
   'steps': phoneStepsCell(Why.notDecoded),
-  // Ours off the day's heart rate, readings and beats. The ring's own
-  // activity record is not decoded.
+  // Ours off the day's heart rate, readings and beats.
   'strain': Cell(
     ours: (d, _) => scalar(d, 'strain'),
     reason: Why.noWakeHr,
   ),
   'calories': Cell(
     ours: (d, _) => scalar(d, 'calories'),
+    device: 'calories',
     reason: Why.noWakeHrOrProfile,
   ),
   'movement': const Cell(reason: Why.notDecoded),

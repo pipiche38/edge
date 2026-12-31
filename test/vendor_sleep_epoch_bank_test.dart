@@ -82,4 +82,42 @@ void main() {
       expect(plan, contains('end_ts>'), reason: sql);
     }
   });
+
+  group('a ring bed window', () {
+    Future<void> bed(int from, int to) => LocalDb.putVendorSleepEpochs(
+        [VendorEpoch(from, to, 'light')],
+        deviceId: 'ring', source: kRingBedWindowSource);
+    Future<List<(int, int)>> beds() async => [
+          for (final w in await LocalDb.ringBedWindows('ring', 0, 1 << 31))
+            (w.startSec, w.endSec)
+        ];
+
+    test('is replaced by a later statement, and is no night of its own',
+        () async {
+      await bed(_t0, _t0 + 3600);
+      await bed(_t0 + 60, _t0 + 7200);
+      expect(await beds(), [(_t0 + 60, _t0 + 7200)]);
+      expect(await stored(), isEmpty);
+    });
+
+    test('gives way to the hypnogram, whichever came first', () async {
+      await bed(_t0, _t0 + 7200);
+      await LocalDb.putVendorSleepEpochs(minutes(_t0 + 600, 60, 'deep'),
+          deviceId: 'ring', source: 'oura');
+      expect(await beds(), isEmpty);
+      await bed(_t0, _t0 + 7200);
+      expect(await beds(), isEmpty);
+      final nights = await LocalDb.vendorSleepNights(0, 1 << 31);
+      expect(nights.single.epochs, hasLength(60));
+      expect(nights.single.epochs.first.startSec, _t0 + 600);
+    });
+
+    test('does not lend its start to a hypnogram that follows it', () async {
+      await bed(_t0, _t0 + 1200);
+      await LocalDb.putVendorSleepEpochs(minutes(_t0 + 1800, 30, 'deep'),
+          deviceId: 'ring', source: 'oura');
+      final nights = await LocalDb.vendorSleepNights(_t0 + 1, 1 << 31);
+      expect(nights.single.epochs, hasLength(30));
+    });
+  });
 }

@@ -57,6 +57,11 @@ const String kRawNightFlag = 'RAW_NIGHT';
 /// ('auto_fallback'), not the device's.
 const String kHrWindowNightSource = 'hr_5min_window';
 
+/// The source of a ring's own bed window: when it says the wearer went to bed
+/// and got up, with no stages. Banked as one epoch, and never a night of the
+/// ring's: it bounds ours where the ring staged none (inputs/oura_inputs.dart).
+const String kRingBedWindowSource = 'ring_bed_window';
+
 /// The point list a night is drawn and read from: each epoch's stage from its
 /// start, closed by a final point at wake. A stretch no epoch covers gets an
 /// `unobserved` boundary where the epoch before it ends, so a reader of the

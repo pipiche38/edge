@@ -42,12 +42,15 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:openstrap_analytics/onehz.dart' show Calories;
 import 'package:openstrap_protocol/openstrap_protocol.dart';
 import 'package:pointycastle/export.dart' show AESEngine, ECBBlockCipher, KeyParameter;
 
+import '../../data/day_label.dart' show dayLabelOf;
 import '../../data/observation.dart'
     show Observation, ObservationSource;
-import '../../compute/vendor_sleep.dart' show VendorEpoch;
+import '../../compute/vendor_sleep.dart'
+    show VendorEpoch, kRingBedWindowSource;
 import '_registry.dart';
 import 'adapter.dart';
 import 'inbox.dart';
@@ -75,6 +78,24 @@ Uint8List ouraAuthResponse(List<int> key, List<int> nonce) {
     ..init(true, KeyParameter(Uint8List.fromList(key)))
     ..processBlock(block, 0, out, 0);
   return out;
+}
+
+/// One notification as the frames it carries, each as its own bytes.
+///
+/// With the notify mask at 0xff the ring packs about ten history frames in one
+/// notification. They are split only when the frames fill the notification
+/// EXACTLY: 52,253 bundled notifications off a Gen 3 ring all did. Anything
+/// else is handed back whole, and read by its first frame as a single one is.
+List<Uint8List> splitOuraNotification(List<int> v) {
+  final out = <Uint8List>[];
+  var off = 0;
+  for (final f in parseOuraFrames(v)) {
+    final end =
+        off + (f.tag == kOuraEvtExtended ? 1 : 2) + f.payload.length;
+    out.add(Uint8List.fromList(v.sublist(off, end)));
+    off = end;
+  }
+  return out.length > 1 && off == v.length ? out : [Uint8List.fromList(v)];
 }
 
 /// One Oura session.
@@ -220,6 +241,11 @@ class OuraAdapter extends BandAdapter {
   final List<(int ds, List<int> ibis)> _heldBeats = [];
   final List<(int ds, String key, num value, String unit)> _heldValues = [];
 
+  /// Bed windows and per-minute activity records, `(ds the record was
+  /// written, ...)`, waiting for an origin. Same lifecycle as [_held].
+  final List<(int ds, int startDs, int endDs)> _heldBeds = [];
+  final List<(int ds, List<double> met)> _heldMet = [];
+
   /// Hypnogram pages waiting for an origin, keyed by (sleep period, page
   /// index). Same lifecycle as [_held]. `0x4e` and `0x5a` are pages of ONE
   /// buffer, so a later page with the same index REPLACES the earlier one
@@ -271,27 +297,30 @@ class OuraAdapter extends BandAdapter {
     final inbox = Inbox<(int, OuraFrame, Uint8List?)>();
     final sub = link.notify(kOuraNotifyChar).listen(
           (rec) {
-            // ONE notification carries exactly ONE frame (`parseOuraFrame`'s
-            // contract). The ring may append bytes past the declared length;
-            // the parser ignores them, and so does this callback: they are
-            // never read as a second frame. A notification that cannot be a
-            // frame (too short, or a length running past the end) is dropped,
-            // not decoded, so no samples are invented. Bundled delivery
-            // (protocol `parseOuraFrames`) is unverified on hardware and is
-            // deliberately not used here: a wrong walk corrupts silently,
-            // a dropped tail shows on the first real capture.
-            //
-            // The archived raw bytes are the WHOLE notification as the radio
-            // delivered it, trailing bytes included, so a future decoder can
-            // still see them.
-            final f = parseOuraFrame(rec.$2);
-            if (f != null) inbox.add((rec.$1, f, Uint8List.fromList(rec.$2)));
+            // Each frame goes on with its own bytes, so `raw_archive` holds
+            // one row per frame, under that frame's tag, however the ring
+            // packed them. A notification that cannot be a frame (too short,
+            // or a length running past the end) is dropped, not decoded.
+            for (final bytes in splitOuraNotification(rec.$2)) {
+              final f = parseOuraFrame(bytes);
+              if (f != null) inbox.add((rec.$1, f, bytes));
+            }
           },
           onDone: inbox.close,
           onError: (Object _) => inbox.close(),
         );
     try {
-      final auth = await _authenticate(link, inbox);
+      var auth = await _authenticate(link, inbox);
+      if (auth == _AuthOutcome.noChallenge) {
+        // The first request can go unanswered on a link that is only just up;
+        // asked again, the ring answers. Once only, and only while no
+        // challenge came: a second challenge would void the first one's
+        // answer. A refusal here may be the late first challenge's, so it is
+        // not reported as a wrong key.
+        link.log('oura: asking for the challenge again.');
+        auth = await _authenticate(link, inbox);
+        if (auth == _AuthOutcome.refused) auth = _AuthOutcome.silent;
+      }
       if (auth != _AuthOutcome.ok) {
         if (auth == _AuthOutcome.refused) {
           // The user-facing category: the ring rejected the key. Deliberately
@@ -315,14 +344,10 @@ class OuraAdapter extends BandAdapter {
       // never a substitute for having none), so every reading this session
       // sees is held in `_held` and stamped only if a stored anchor from an
       // earlier session covers it.
-      // 0x3f is the single-frame mask: the ring sends one <=20-byte frame per
-      // notification, which is exactly what this callback's `parseOuraFrame`
-      // reads. Masks that set the top bits (seen: 0xff) make the ring bundle
-      // several frames into one notification, and this single-frame read would
-      // keep only the first and silently drop the rest. Bundling is a worthwhile
-      // speed-up (it needs `parseOuraFrames` here and in `_buildArchiveRow`), but
-      // it is a separate change, not a side effect of a wider mask.
-      if (!await link.write(kOuraCommandChar, ouraCmdSetNotifyFlags(0x3f))) {
+      // 0xff lets the ring pack several frames into one notification, which
+      // [splitOuraNotification] takes apart. 0x3f sends them one by one: a
+      // night's history took 229 s that way on a Gen 3 ring, and 89 s packed.
+      if (!await link.write(kOuraCommandChar, ouraCmdSetNotifyFlags(0xff))) {
         link.log('oura: notify-flag write refused; ending the drain.');
         // The user-facing category: the link took the write refusal. A
         // subscription/setup failure is not "could not reach the ring" and
@@ -491,6 +516,8 @@ class OuraAdapter extends BandAdapter {
             for (final h in _heldHr) h.$1,
             for (final h in _heldBeats) h.$1,
             for (final h in _heldValues) h.$1,
+            for (final h in _heldBeds) h.$1,
+            for (final h in _heldMet) h.$1,
             for (final h in _heldStages.values) h.$1,
           ]) {
             if (ds < persist) persist = ds;
@@ -531,7 +558,7 @@ class OuraAdapter extends BandAdapter {
         ?.$2;
     if (challenge == null) {
       link.log('oura: no authentication challenge.');
-      return _AuthOutcome.silent;
+      return _AuthOutcome.noChallenge;
     }
     if (ouraIsUnsupported(challenge, 0x2f)) {
       link.log('oura: ring rejected auth (0x2f) as unsupported.');
@@ -632,6 +659,22 @@ class OuraAdapter extends BandAdapter {
       spo2.clear();
       spo2Ds = null;
     }
+    final breaths = <double>[];
+    int? breathDs;
+    void flushBreaths() {
+      if (breaths.isEmpty) return;
+      _heldValues.add((breathDs!, 'respiration_avg',
+          breaths.reduce((a, b) => a + b) / breaths.length, 'br/min'));
+      breaths.clear();
+      breathDs = null;
+    }
+    // The ring times the same heart twice, on two light sensors. Together
+    // they hold each beat twice, so each stretch keeps one of them.
+    final beats = <(int ds, bool green, List<int> ibis)>[];
+    void flushBeats() {
+      _heldBeats.addAll(ouraBeatsOfOneSensor(beats));
+      beats.clear();
+    }
     int? skipReason;
     for (final e in got.events) {
       if (e.tsDs == skipDs) continue;
@@ -644,6 +687,8 @@ class OuraAdapter extends BandAdapter {
       if (e.tag == kOuraEvtRingStart &&
           (ouraRingStartResetsClock(e) || (a != null && e.tsDs < a.$1))) {
         flushSpo2();
+        flushBreaths();
+        flushBeats();
         // A persisted anchor of a KNOWN boot never saw the boot being closed
         // here (it is this start's boot or a later one): those readings are
         // dropped, not stamped with it. An anchor of unknown boot (saved before
@@ -658,6 +703,8 @@ class OuraAdapter extends BandAdapter {
         _heldHr.clear();
         _heldBeats.clear();
         _heldValues.clear();
+        _heldBeds.clear();
+        _heldMet.clear();
         _heldStages.clear();
         _anchorFromRun = false;
         _anchorBoot = null;
@@ -743,12 +790,30 @@ class OuraAdapter extends BandAdapter {
           }
           if (spo2.isNotEmpty) spo2Ds ??= e.tsDs;
         case kOuraEvtIbiAmplitude:
-          _holdBeats(e.tsDs, decodeIbiAmplitude(e) ?? const []);
+          final run = _trailingBeats(decodeIbiAmplitude(e) ?? const []);
+          if (run.isNotEmpty) beats.add((e.tsDs, false, run));
         case kOuraEvtGreenIbiQuality:
-          _holdBeats(e.tsDs, [
+          final run = _trailingBeats([
             for (final (ibi, q) in decodeGreenIbiQuality(e) ?? const <(int, int)>[])
               q == kOuraIbiQualityGood ? ibi : 0,
           ]);
+          if (run.isNotEmpty) beats.add((e.tsDs, true, run));
+        case kOuraEvtSleepPeriodInfo:
+          // The ring's own breathing rate, one mean a batch as SpO2.
+          final b = decodeSleepPeriodInfo(e)?.breath;
+          if (b == null || b < 6 || b > 40) break;
+          breaths.add(b);
+          breathDs ??= e.tsDs;
+        case kOuraEvtBedtime:
+          // Restated with a later end as the night goes on. A window that is
+          // empty, or ends after the record that reports it, is a misread.
+          final w = decodeBedtime(e);
+          if (w != null && w.$1 < w.$2 && w.$2 <= e.tsDs) {
+            _heldBeds.add((e.tsDs, w.$1, w.$2));
+          }
+        case kOuraEvtActivityInfo:
+          final met = decodeActivityMet(e);
+          if (met != null) _heldMet.add((e.tsDs, met));
         case kOuraEvtSleepPhaseDetails:
         case kOuraEvtSleepPhaseData:
           // The ring's own staging, one page of the night's buffer. Pages 0..35
@@ -761,11 +826,16 @@ class OuraAdapter extends BandAdapter {
       }
     }
     flushSpo2();
+    flushBreaths();
+    flushBeats();
     _stampHeld(samples, stageEpochs, hypnogram, values);
+    final beds = _stampBeds();
     if (skipReason != null && !_syncedThisSession) {
       link.log('oura: the ring skipped the clock set (reason $skipReason).');
       yield BandNote('oura_time_sync_skipped', skipReason);
     }
+    // The window first: the ring's own stages, where it sent any, replace it.
+    if (beds.isNotEmpty) yield VendorHypnogram(kRingBedWindowSource, beds);
     if (hypnogram.isNotEmpty) yield VendorHypnogram('oura', hypnogram);
     final stageRows = [
       for (final MapEntry(:key, :value) in stageEpochs.entries)
@@ -788,15 +858,30 @@ class OuraAdapter extends BandAdapter {
     yield SampleBatch(samples, raw: got.raw);
   }
 
-  /// The trailing run of plausible intervals in [ibis], held to be timed
-  /// back from [ds]: a beat before an implausible one (or an unclean one,
+  /// The trailing run of plausible intervals in [ibis], to be timed back from
+  /// the event's stamp: a beat before an implausible one (or an unclean one,
   /// passed as 0) cannot be placed.
-  void _holdBeats(int ds, List<int> ibis) {
+  static List<int> _trailingBeats(List<int> ibis) {
     var i = ibis.length;
     while (i > 0 && _plausibleIbi(ibis[i - 1])) {
       i--;
     }
-    if (i < ibis.length) _heldBeats.add((ds, ibis.sublist(i)));
+    return ibis.sublist(i);
+  }
+
+  /// The held bed windows on the current origin, the latest statement of each
+  /// (the ring repeats a window's start and moves its end).
+  List<VendorEpoch> _stampBeds() {
+    if (_anchor == null) return const [];
+    final byStart = <int, int>{};
+    for (final (_, start, end) in _heldBeds) {
+      if (end > (byStart[start] ?? 0)) byStart[start] = end;
+    }
+    _heldBeds.clear();
+    return [
+      for (final MapEntry(key: start, value: end) in byStart.entries)
+        VendorEpoch(_anchorUnixFor(start)!, _anchorUnixFor(end)!, 'light'),
+    ];
   }
 
   /// Stamp everything the current origin can reach: held readings and held
@@ -859,6 +944,33 @@ class OuraAdapter extends BandAdapter {
       ));
     }
     _heldValues.clear();
+    // An activity record's stamp ends its last minute. Two rows a record and
+    // local day: the minutes it covers, and what they hold above rest. Each
+    // is stamped at the start of that day's last minute in the record.
+    for (final (ds, met) in _heldMet) {
+      final days = <String, (int, List<double>)>{};
+      for (var i = 0; i < met.length; i++) {
+        final ms = msOf(ds) - (met.length - i) * 60000;
+        final day = dayLabelOf(DateTime.fromMillisecondsSinceEpoch(ms));
+        days[day] = (ms, [...?days[day]?.$2, met[i]]);
+      }
+      for (final (ms, xs) in days.values) {
+        for (final (key, v, unit) in [
+          (kOuraMetCoveredKey, xs.length, 'min'),
+          (kOuraMetActiveKey, Calories.activeMetMinutes(xs), 'MET·min'),
+        ]) {
+          values.add(Observation(
+            at: DateTime.fromMillisecondsSinceEpoch(ms),
+            sourceKind: ObservationSource.vendor,
+            vendorKey: key,
+            value: v,
+            unit: unit,
+            attribution: 'Oura',
+          ));
+        }
+      }
+    }
+    _heldMet.clear();
     // A page's stage minutes are stamped at the page's own decisecond, the
     // one stamp no batch boundary, interrupted sync or re-read can move: a
     // re-read page REPLACEs its own row. Stamped at a period's last page
@@ -894,6 +1006,29 @@ class OuraAdapter extends BandAdapter {
   }
 }
 
+/// The two rows an activity record is stored as: the minutes it covers, and
+/// the MET-minutes they hold above rest. Parts of a day's sum, never shown.
+const String kOuraMetCoveredKey = 'met_covered_min';
+const String kOuraMetActiveKey = 'met_active_min';
+
+/// [beats] (in delivery order) with one light sensor per five minutes of ring
+/// time: the one that timed more beats, ties to infrared (`0x60`), which runs
+/// all night. The green one (`0x80`) then stands where only it ran, by day.
+/// Laid together, ten December days off a Gen 3 ring put up to 124 % of an
+/// hour's time into an hour; one sensor at a time never passes 100 %.
+List<(int ds, List<int> ibis)> ouraBeatsOfOneSensor(
+    List<(int ds, bool green, List<int> ibis)> beats) {
+  final lead = <int, int>{};
+  for (final (ds, green, ibis) in beats) {
+    lead.update(ds ~/ 3000, (n) => n + (green ? ibis.length : -ibis.length),
+        ifAbsent: () => green ? ibis.length : -ibis.length);
+  }
+  return [
+    for (final (ds, green, ibis) in beats)
+      if (green == lead[ds ~/ 3000]! > 0) (ds, ibis),
+  ];
+}
+
 /// A heart rate a heart has: anything else is a reading of nothing, or a
 /// layout read wrong.
 bool _plausibleBpm(int bpm) => bpm >= 25 && bpm <= 230;
@@ -925,6 +1060,9 @@ enum _AuthOutcome {
   /// No answer, a refused write, a missing challenge: everything that is NOT
   /// the ring's own verdict.
   silent,
+
+  /// [silent], and the ring never even sent a challenge: safe to ask again.
+  noChallenge,
 }
 
 /// The ring's 2-bit stage code in our `stages4` words, or null for a code we

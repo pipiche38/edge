@@ -25,6 +25,7 @@ import '../../ble/adapters/_registry.dart'
         kCoros,
         kDeviceRmssdFamilies,
         kPolarPmd;
+import '../../ble/adapters/oura.dart' show kOuraMetActiveKey, kOuraMetCoveredKey;
 import '../../ble/adapters/signals.dart' show InputSignal;
 import '../../data/day_label.dart';
 import '../../data/db.dart';
@@ -872,6 +873,19 @@ Future<Map<String, Object?>?> sparseHrNight(
   final family = day.deviceFamily;
   final c = ana.calibrationFor(kHrCadenceSec, family);
   if (c == null || day.deviceIds.length != 1) return null;
+  // An Oura says when the wearer was in bed: its window, not one guessed off
+  // its HR, on a night it staged none of ([ouraNight]).
+  if (family == kOuraFamily) {
+    final bed = await ouraBedWindow(day.deviceIds.single,
+        dayStart - kNocturnalSearchLookbackSec, dayEnd - 1);
+    if (bed != null && bed.endSec >= dayStart) {
+      return {
+        'onset_ts': bed.startSec,
+        'offset_ts': bed.endSec,
+        'in_bed_min': (bed.endSec - bed.startSec) ~/ 60,
+      };
+    }
+  }
   final sub = await sparseHrSubstrate(family!, day.deviceIds.single,
       dayStart - kNocturnalSearchLookbackSec, dayEnd - 1);
   if (sub.isEmpty) return null;
@@ -1507,18 +1521,20 @@ Future<Map<String, Map<String, Object?>>?> dayCells(String date) async {
       final t = (o['ts_ms'] as int) ~/ 1000;
       final slot = kDeviceValueSlot[o['vendor_key']];
       if (o['device_id'] == wearable.$1 &&
-          (slot == 'rmssd' || slot == 'spo2') &&
+          (slot == 'rmssd' || slot == 'spo2' || slot == 'resp_rate') &&
           o['value'] is num &&
           t >= lo - 6 * 3600 &&
           t < lo + 14 * 3600) {
         (night[slot!] ??= []).add(o['value'] as num);
       }
     }
-    for (final k in const ['rmssd', 'spo2']) {
+    for (final k in const ['rmssd', 'spo2', 'resp_rate']) {
       deviceValues.remove(k);
       final xs = night[k];
       if (xs != null) deviceValues[k] = xs.reduce((a, b) => a + b) / xs.length;
     }
+    final kcal = await ouraActiveKcal(wearable.$1, date);
+    if (kcal != null) deviceValues['calories'] = kcal.round();
   }
   // A night a strap's beats own: the rows read off its beats are the strap's.
   final served = wearable.$2 == kOuraFamily &&
@@ -1752,8 +1768,13 @@ Future<List<Map<String, Object?>>> timelineObservations(
         !(flagOn[id] ??= await deviceFlagOn(id))) {
       continue;
     }
+    // The parts of an Oura's calories: a sum's terms, not values of the day.
+    if (key == kOuraMetCoveredKey || key == kOuraMetActiveKey) continue;
     if (key is String &&
-        (key.startsWith('sleep_') || key == 'hrv_avg' || key == 'spo2_avg') &&
+        (key.startsWith('sleep_') ||
+            key == 'hrv_avg' ||
+            key == 'spo2_avg' ||
+            key == 'respiration_avg') &&
         (oura[id] ??= id is String &&
             (await LocalDb.deviceRow(id))?['adapter_id'] == kOuraFamily)) {
       ouraRow[id as String] ??= o;
@@ -1902,7 +1923,7 @@ Future<List<Map<String, Object?>>> _ouraNightRows(
     final t = (o['ts_ms'] as int) ~/ 1000;
     final key = o['vendor_key'];
     if (o['device_id'] == id &&
-        (key == 'hrv_avg' || key == 'spo2_avg') &&
+        (key == 'hrv_avg' || key == 'spo2_avg' || key == 'respiration_avg') &&
         o['value'] is num &&
         t >= lo - 6 * 3600 &&
         t < lo + 14 * 3600) {
@@ -1922,6 +1943,10 @@ Future<List<Map<String, Object?>>> _ouraNightRows(
       row('sleep_${stage}_min', m, 'min', (wake as num) ~/ 1000),
     for (final MapEntry(key: k, value: xs) in night.entries)
       row(k, xs.reduce((a, b) => a + b) / xs.length,
-          k == 'spo2_avg' ? '%' : 'ms', lo),
+          switch (k) {
+            'spo2_avg' => '%',
+            'respiration_avg' => 'br/min',
+            _ => 'ms',
+          }, lo),
   ];
 }

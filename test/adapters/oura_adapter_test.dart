@@ -93,6 +93,7 @@ Future<(List<BandEvent>, ReplayBandLink)> _drive(
   OuraAdapter adapter,
   List<List<int>> Function(int writeIndex, List<int> value) reply, {
   bool confirmBatches = true,
+  Duration tick = Duration.zero,
 }) async {
   final link = ReplayBandLink();
   final events = <BandEvent>[];
@@ -106,7 +107,7 @@ Future<(List<BandEvent>, ReplayBandLink)> _drive(
       );
   var served = 0;
   for (var spin = 0; spin < 400 && !done.isCompleted; spin++) {
-    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(tick);
     while (served < link.writes.length) {
       final w = link.writes[served];
       for (final f in reply(served, w.$2)) {
@@ -179,6 +180,44 @@ void main() {
     expect(link.writes.any((w) => w.$2.first == 0x10), isFalse);
     expect(events, isEmpty,
         reason: 'silence must not drive the re-pair remedy');
+  });
+
+  test('an unanswered request for the challenge is made once more', () async {
+    var asked = 0;
+    final (events, _) = await _drive(_adapter(), (i, v) {
+      if (v.first == 0x2f && v[2] == 0x2b) {
+        return ++asked == 1 ? const [] : [_nonceReply];
+      }
+      if (v.first == 0x2f && v[2] == 0x2d) return [_authOk];
+      if (v.first == 0x10) return [_summary(0, 0)];
+      return const [];
+    }, tick: const Duration(milliseconds: 1)); // outlasts the reply timeout
+    expect(asked, 2);
+    expect(events.whereType<BandNote>().any((n) => n.key == 'oura_drain_ok'),
+        isTrue);
+  });
+
+  test('an unanswered proof is not asked for again', () async {
+    var asked = 0;
+    await _drive(_adapter(), (i, v) {
+      if (v.first == 0x2f && v[2] == 0x2b) {
+        asked++;
+        return [_nonceReply];
+      }
+      return const [];
+    }, tick: const Duration(milliseconds: 1));
+    expect(asked, 1);
+  });
+
+  test('one light sensor per five minutes: the one with more beats', () {
+    const ir = [900, 900, 900], green = [900, 900, 900, 900];
+    expect(
+        ouraBeatsOfOneSensor([
+          (0, false, ir), (40, true, green), // green has more
+          (3000, false, ir), (3040, true, ir), // a tie is infrared's
+          (6000, true, ir), // green alone stands
+        ]),
+        [(40, green), (3000, ir), (6000, ir)]);
   });
 
   test('every event frame reaches raw, decoded or not', () async {
@@ -675,7 +714,7 @@ void main() {
       'documented boundary is the notification',
       () async {
     // NO REASSEMBLY ACROSS NOTIFICATIONS, pinned as today's documented
-    // behaviour: one notification carries exactly one frame, and no capture
+    // behaviour: one notification carries whole frames, and no capture
     // in this project shows a frame split across notifications. A split
     // header or payload is therefore an UNRECOGNISED delivery: the first
     // fragment banks nothing (its declared length runs past the end), and

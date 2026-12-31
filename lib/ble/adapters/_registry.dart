@@ -1536,6 +1536,8 @@ const Map<InputSignal, Duration> kOuraSignals = {
   InputSignal.deviceStages: Duration.zero,
   InputSignal.deviceHrv: Duration(minutes: 5),
   InputSignal.deviceSpo2: Duration(seconds: 1),
+  InputSignal.deviceResp: Duration(seconds: 30),
+  InputSignal.activityLevel: Duration(minutes: 1),
 };
 
 /// The signals this ring supplies. The 5-min

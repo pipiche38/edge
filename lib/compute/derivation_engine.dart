@@ -2153,7 +2153,13 @@ import 'vendor_sleep.dart';
 // so day HR, wear time, circadian, strain and calories derive; the night the
 // ring staged is served as its sleep window. No other device's output moves, so
 // on the freeze fixtures only the version stamp moves.
-const int kAlgoVersion = 163;
+// 163 → 164: an Oura ring's beats and unstaged nights. Its two light sensors
+// time the same heart, and their beats were stored together: one sensor per
+// five minutes is kept now, so `rmssd`, `resp_rate` and stress move. A night the
+// ring staged none of is bounded by its own bed window where it sent one,
+// instead of a dip in its HR. No other device's output moves, so on the freeze
+// fixtures only the version stamp moves.
+const int kAlgoVersion = 164;
 
 /// First algo version whose gen4 skin temp comes from u16@72. Older gen4 (or
 /// unstamped) days hold u16@68 counts and stay out of baselines and records.
