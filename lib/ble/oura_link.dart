@@ -610,6 +610,10 @@ class OuraLink {
           await OuraAdapter(key: key, startCursorDs: 0).live(
             link,
             until: s.until,
+            lost: BluetoothDevice.fromId(remoteId)
+                .connectionState
+                .firstWhere((c) => c == BluetoothConnectionState.disconnected)
+                .then<void>((_) {}, onError: (Object _) {}),
             // Kept in the app's log: the mode the ring was found in, and
             // whether it was put back, are the first things to look at when a
             // night comes out thin.

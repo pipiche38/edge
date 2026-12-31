@@ -22,6 +22,8 @@ List<int> _beat(int ms, {int validity = 1}) => <int>[
 class _Ring {
   final link = ReplayBandLink();
   final until = Completer<void>();
+  final lost = Completer<void>();
+  final log = <String>[];
   final bpm = <int>[];
   var started = false;
   late final Future<void> done;
@@ -44,6 +46,8 @@ class _Ring {
     ).live(
       link,
       until: until.future,
+      lost: lost.future,
+      log: log.add,
       onBpm: bpm.add,
       onStarted: () => started = true,
       keepAlive: keepAlive ?? const Duration(seconds: 15),
@@ -122,6 +126,29 @@ void main() {
     expect(asked, greaterThan(1));
     await _settle(80);
     expect(r.writes.where((w) => w.join() == live.join()), hasLength(asked));
+  });
+
+  test('a link that drops without a word ends it at once, and nothing is '
+      'written to it', () async {
+    final r = _Ring();
+    await _settle();
+    r.beat(1000);
+    r.beat(400, validity: 2);
+    await _settle();
+    final before = r.writes.length;
+    r.lost.complete();
+    await r.done.timeout(const Duration(seconds: 1));
+    expect(r.writes, hasLength(before));
+    expect(r.log.last, contains('2 live messages, 1 valid beats'));
+    expect(r.log.last, contains('the link was lost'));
+
+    final ended = _Ring();
+    await _settle();
+    ended.until.complete();
+    await ended.done;
+    ended.lost.complete(); // our own disconnect, afterwards
+    await _settle();
+    expect(ended.log.last, contains('mode back to 1'));
   });
 
   test('a lost link ends it', () async {

@@ -592,6 +592,7 @@ class OuraAdapter extends BandAdapter {
   Future<void> live(
     BandLink link, {
     required Future<void> until,
+    Future<void>? lost,
     required void Function(int bpm) onBpm,
     void Function()? onStarted,
     void Function(String message)? log,
@@ -610,30 +611,47 @@ class OuraAdapter extends BandAdapter {
       asked = true;
       end();
     }));
-    void lost() {
+    void drop() {
       linkLost = true;
       inbox.close();
       end();
     }
 
     final beats = <int>[];
+    // For the log only, no reading in it: how many messages came, how many
+    // held a valid beat, the last one's state bytes, and the ring's answer to
+    // the requests. "No beat" has several causes and they look alike.
+    var messages = 0, valid = 0;
+    String? lastState;
+    final answers = <String>{};
+    String hex(Iterable<int> b) =>
+        b.map((v) => v.toRadixString(16).padLeft(2, '0')).join(' ');
     final sub = link.notify(kOuraNotifyChar).listen((rec) {
       for (final bytes in splitOuraNotification(rec.$2)) {
         final f = parseOuraFrame(bytes);
         // Replies only: history events are the drain's, not ours.
         if (f == null || f.tag != 0x2f || f.payload.isEmpty) continue;
         if (f.payload[0] != 0x28) {
+          if (f.payload[0] == 0x23 || f.payload[0] == 0x27) {
+            answers.add(hex(f.payload.take(3)));
+          }
           inbox.add((rec.$1, f, null));
           continue;
         }
+        messages++;
+        lastState = '${hex(f.payload.skip(2).take(2))}, validity '
+            '${f.payload.length > 7 ? f.payload[7] >> 4 : '-'}';
         final ms = ouraLiveBeatMs(f);
+        if (ms != null) valid++;
         if (ms == null || asked) continue;
         beats.add(ms);
         if (beats.length > _kLiveBeats) beats.removeAt(0);
         final sorted = [...beats]..sort();
         onBpm((60000 / sorted[sorted.length ~/ 2]).round());
       }
-    }, onDone: lost, onError: (Object _) => lost());
+    }, onDone: drop, onError: (Object _) => drop());
+    // The notifications of a dropped link just stop; nothing ends them.
+    unawaited(lost?.then((_) => drop()));
 
     int? restore;
     try {
@@ -665,6 +683,11 @@ class OuraAdapter extends BandAdapter {
         await ended.future.timeout(keepAlive, onTimeout: () {});
       }
     } finally {
+      if (restore != null) {
+        say('oura: $messages live messages, $valid valid beats; last state '
+            '${lastState ?? '-'}; answers ${answers.join(', ')}'
+            '${asked ? '' : '; the link was lost'}.');
+      }
       if (restore != null && !linkLost) {
         final off = await link.write(
             kOuraCommandChar, ouraCmdSubscribeDaytimeHr(false));
