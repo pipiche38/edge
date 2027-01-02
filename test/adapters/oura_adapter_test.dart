@@ -24,6 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/ble/adapters/_registry.dart';
 import 'package:openstrap_edge/ble/adapters/adapter.dart';
 import 'package:openstrap_edge/ble/adapters/oura.dart';
+import 'package:openstrap_edge/compute/vendor_sleep.dart';
 import 'package:openstrap_edge/data/observation.dart';
 import 'package:openstrap_protocol/openstrap_protocol.dart';
 
@@ -1756,6 +1757,169 @@ void main() {
         .rows
         .where((o) => o.vendorKey == 'sleep_deep_min');
     expect(deep, hasLength(2));
+  });
+
+  group("the ring's hypnogram is written in one go after the sleep", () {
+    const t0 = 1782043215;
+    // 1000 ds is t0. The analysis is written at 400000 ds, long after.
+    const written = 400000;
+    const writtenSec = t0 + (written - 1000) ~/ 10;
+
+    List<int> window(int startMin, int endMin, {int ds = written}) =>
+        _event(kOuraEvtSleepSummary1, ds,
+            [startMin & 255, startMin >> 8, endMin & 255, endMin >> 8]);
+    // One stage a page: 0 deep, 1 light, 2 rem, 3 awake.
+    List<int> page(int i, int code, {int ds = written}) =>
+        _event(kOuraEvtSleepPhaseData, ds + 70 + i,
+            [i, for (var n = 0; n < 13; n++) code * 0x55]);
+
+    Future<List<BandEvent>> read(Map<int, List<List<int>>> batches) async =>
+        (await _drive(
+                OuraAdapter(
+                  key: _kKey,
+                  startCursorDs: 1001,
+                  anchor: (1000, t0),
+                  confirmTimeout: _kFast,
+                  replyTimeout: _kFast,
+                ),
+                ring(batches)))
+            .$1;
+    List<VendorHypnogram> nights(List<BandEvent> events) => [
+          for (final h in events.whereType<VendorHypnogram>())
+            if (h.source == 'oura') h,
+        ];
+
+    test('its pages follow each other from the start of the stated window',
+        () async {
+      // 8 h in bed that ended 20 min before: 960 epochs, 19 pages, the last
+      // one padded past the end.
+      final h = nights(await read({
+        1001: [
+          window(500, 20),
+          for (var i = 0; i < 19; i++) page(i, i % 3),
+          _summary(20, 0),
+        ],
+      })).single;
+      expect(h.wholeNights, isTrue);
+      expect(h.epochs, hasLength(960));
+      expect(h.epochs.first.startSec, writtenSec - 500 * 60);
+      expect(h.epochs.last.endSec, writtenSec - 20 * 60);
+      for (var i = 1; i < h.epochs.length; i++) {
+        expect(h.epochs[i].startSec, h.epochs[i - 1].endSec);
+      }
+      expect(h.epochs[52].stage, 'light', reason: 'page 1 starts here');
+      expect(
+          vendorNightRejection(
+            VendorNight(
+                deviceId: 'd',
+                source: 'oura',
+                decodedAtSec: writtenSec,
+                epochs: h.epochs),
+            dataStartSec: t0,
+            dataEndSec: writtenSec,
+            ours: (
+              onsetSec: writtenSec - 490 * 60,
+              offsetSec: writtenSec - 25 * 60,
+            ),
+          ),
+          isNull,
+          reason: 'the night is good enough to be used');
+    });
+
+    test('a short last page the ring did not write is time awake', () async {
+      // 942 epochs, 18 pages of 52 hold 936 of them.
+      final h = nights(await read({
+        1001: [
+          window(477, 6),
+          for (var i = 0; i < 18; i++) page(i, 1),
+          _summary(19, 0),
+        ],
+      })).single;
+      expect(h.epochs, hasLength(942));
+      expect(h.epochs.sublist(936).map((e) => e.stage).toSet(), {'wake'});
+      expect(h.epochs[935].stage, 'light');
+    });
+
+    test('pages in two batches make one night, and the bookmark waits at the '
+        'window until they are all there', () async {
+      final events = await read({
+        1001: [
+          window(500, 20),
+          for (var i = 0; i < 9; i++) page(i, 1),
+          _summary(10, 400),
+        ],
+        written + 79: [
+          for (var i = 9; i < 19; i++) page(i, 1),
+          _summary(10, 0),
+        ],
+      });
+      expect(nights(events).single.epochs, hasLength(960));
+      expect([
+        for (final n in events.whereType<BandNote>())
+          if (n.key == 'oura_cursor_ds') n.value,
+      ], [written, written + 89]);
+    });
+
+    test('a window whose pages never come holds the bookmark for a minute',
+        () async {
+      final events = await read({
+        1001: [
+          window(500, 20),
+          _event(kOuraEvtTempPeriod, written + 601, _hex('6c0d')),
+          _summary(2, 0),
+        ],
+      });
+      expect(nights(events), isEmpty);
+      expect([
+        for (final n in events.whereType<BandNote>())
+          if (n.key == 'oura_cursor_ds') n.value,
+      ], [written + 602]);
+    });
+
+    test('the latest statement of a night stands for the ones before it',
+        () async {
+      // Stated at 400000 and, an hour longer, at 436000; then a nap.
+      const later = written + 36000, nap = written + 180000;
+      final h = nights(await read({
+        1001: [
+          window(240, 0),
+          for (var i = 0; i < 9; i++) page(i, 1),
+          window(300, 0, ds: later),
+          for (var i = 0; i < 12; i++) page(i, 2, ds: later),
+          window(60, 8, ds: nap),
+          for (var i = 0; i < 2; i++) page(i, 0, ds: nap),
+          _summary(26, 0),
+        ],
+      })).single;
+      expect(h.epochs, hasLength(600 + 104));
+      expect(h.epochs.take(600).map((e) => e.stage).toSet(), {'rem'});
+      expect(h.epochs.skip(600).map((e) => e.stage).toSet(), {'deep'});
+    });
+
+    test('a night with a page missing is left out', () async {
+      final h = nights(await read({
+        1001: [
+          window(500, 20),
+          for (var i = 0; i < 19; i++)
+            if (i != 4) page(i, 1),
+          _summary(19, 0),
+        ],
+      }));
+      expect(h, isEmpty);
+    });
+
+    test('without a window the pages end as the last one was written',
+        () async {
+      final h = nights(await read({
+        1001: [
+          for (var i = 0; i < 3; i++) page(i, 1),
+          _summary(3, 0),
+        ],
+      })).single;
+      expect(h.epochs, hasLength(156));
+      expect(h.epochs.last.endSec, writtenSec + 7);
+      expect(h.epochs.first.startSec, writtenSec + 7 - 156 * 30);
+    });
   });
 
   test('0x4b is archived but never staged', () async {

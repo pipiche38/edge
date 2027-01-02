@@ -253,6 +253,33 @@ class OuraAdapter extends BandAdapter {
   /// same index at a later stamp is a second row.
   final Set<(int period, int page)> _stampedPages = {};
 
+  /// The sleep window the ring stated ahead of a period's pages: its stamp,
+  /// and the minutes before it at which the window starts and ends.
+  final Map<int, (int ds, int startMin, int endMin)> _windows = {};
+
+  /// The pages stamped so far, by period and page index. A hypnogram is placed
+  /// whole, so a batch that brings its last pages needs the earlier ones.
+  final Map<int, Map<int, (int ds, List<OuraSleepPhase>)>> _nights = {};
+
+  /// Where the newest page was written.
+  int? _lastPageDs;
+
+  /// The ring writes a window and all its pages within seconds of each other.
+  static const int _kBurstDs = 600;
+
+  /// A last page with fewer epochs than this is not written by the ring, which
+  /// leaves the hypnogram that much short of its window.
+  static const int _kDroppedPageEpochs = kOuraPageEpochs ~/ 4;
+
+  /// The stamp of the newest stated window while its pages may still be on
+  /// their way, else null. The bookmark waits there: pages read by a later
+  /// sync without their window could not be placed.
+  int? _openWindowDs(int nowDs) {
+    final w = _windows[_period];
+    if (w == null || _hypnogramOf(_period) != null) return null;
+    return nowDs >= w.$1 && nowDs - w.$1 <= _kBurstDs ? w.$1 : null;
+  }
+
   /// Empty or no-progress batches with bytes left that get a 1 ds step before
   /// the bookmark is declared stranded. Session-wide, so a ring that keeps
   /// answering a stepped cursor with the same tail cannot oscillate forever.
@@ -544,6 +571,8 @@ class OuraAdapter extends BandAdapter {
             if (ds < persist) persist = ds;
           }
         }
+        final open = _openWindowDs(got.lastDs);
+        if (open != null && open < persist) persist = open;
         yield BandNote('oura_cursor_ds', persist);
         if (s.bytesLeft > 0) continue;
         // Nothing left NOW, but the ring is still analysing the night: its
@@ -700,7 +729,7 @@ class OuraAdapter extends BandAdapter {
     // stamp are summed: the row key is (ts_ms, vendorKey), so two pages on one
     // stamp would otherwise REPLACE each other's minutes.
     final stageEpochs = <(int ms, OuraSleepPhase), int>{};
-    final hypnogram = <VendorEpoch>[];
+    final hypnogram = <List<VendorEpoch>>[];
     final values = <Observation>[];
     // The batch's SpO2, one mean stamped at its first reading: per event
     // would be a row a few seconds of a night, thousands a night.
@@ -769,6 +798,9 @@ class OuraAdapter extends BandAdapter {
         _heldBeatSpans.clear();
         _heldValues.clear();
         _heldStages.clear();
+        _windows.clear();
+        _nights.clear();
+        _lastPageDs = null;
         _anchorFromRun = false;
         _anchorBoot = null;
         if (a != null) {
@@ -799,7 +831,14 @@ class OuraAdapter extends BandAdapter {
           final sk = decodeTimeSyncSkipped(e);
           if (sk != null && sk.unix >= sentAt - 300) skipReason = sk.reason;
         case kOuraEvtSleepSummary1:
+          if (_windows.containsKey(_period) &&
+              _nights.containsKey(_period) &&
+              _hypnogramOf(_period) == null) {
+            link.log('oura: a hypnogram with pages missing was left out.');
+          }
           _period++;
+          final w = decodeSleepWindow(e);
+          if (w != null) _windows[_period] = (e.tsDs, w.$1, w.$2);
         case kOuraEvtTemp:
         case kOuraEvtTempPeriod:
           final t = decodeTemperatures(e);
@@ -867,6 +906,15 @@ class OuraAdapter extends BandAdapter {
           // only; a later page with the same index replaces the earlier one.
           final hyp = decodeSleepPhases(e);
           if (hyp == null || hyp.header > 35) break;
+          // A first page long after the last one is another hypnogram, also
+          // where the summary between them was not read.
+          final last = _lastPageDs;
+          if (hyp.header == 0 && last != null && e.tsDs - last > _kBurstDs &&
+              (_heldStages.keys.any((k) => k.$1 == _period) ||
+                  _nights.containsKey(_period))) {
+            _period++;
+          }
+          _lastPageDs = e.tsDs;
           final page = (_period, hyp.header);
           if (_stampedPages.contains(page)) break;
           _heldStages[page] = (e.tsDs, hyp.phases);
@@ -879,7 +927,12 @@ class OuraAdapter extends BandAdapter {
       link.log('oura: the ring skipped the clock set (reason $skipReason).');
       yield BandNote('oura_time_sync_skipped', skipReason);
     }
-    if (hypnogram.isNotEmpty) yield VendorHypnogram('oura', hypnogram);
+    // Whole nights: the ring states a night again and again as it goes on, and
+    // the latest statement stands for the ones before it.
+    if (hypnogram.isNotEmpty) {
+      yield VendorHypnogram('oura', [for (final n in hypnogram) ...n],
+          wholeNights: true);
+    }
     final stageRows = [
       for (final MapEntry(:key, :value) in stageEpochs.entries)
         Observation(
@@ -925,7 +978,7 @@ class OuraAdapter extends BandAdapter {
   void _stampHeld(
     List<NeutralSample> samples,
     Map<(int ms, OuraSleepPhase), int> stageEpochs,
-    List<VendorEpoch> hypnogram,
+    List<List<VendorEpoch>> hypnogram,
     List<Observation> values,
   ) {
     // The host refuses a reading from the future; these do not pass by it.
@@ -997,23 +1050,66 @@ class OuraAdapter extends BandAdapter {
         stageEpochs.update((ms, stage), (m) => m + 1, ifAbsent: () => 1);
       }
       _stampedPages.add(key);
-      // Each page also becomes an epoch series. A page is taken to END at its
-      // own stamp; that is unverified, which is why the night is gated for
-      // contiguity and for edges that agree with our own window
-      // (`vendorNightRejection`) before anything reads it. A shift of one page
-      // passes both. One code we have no stage for and the page is dropped —
-      // the hole then fails that gate for the whole night instead of a guessed
-      // stage passing it.
-      final stages = [for (final p in phases) ouraStage4(p.index)];
-      if (stages.contains(null)) continue;
-      final endSec = ms ~/ 1000;
-      final startSec = endSec - stages.length * 30;
-      for (var i = 0; i < stages.length; i++) {
-        hypnogram.add(VendorEpoch(
-            startSec + i * 30, startSec + (i + 1) * 30, stages[i]!));
-      }
+      (_nights[key.$1] ??= {})[key.$2] = value;
+    }
+    for (final period in {for (final k in _heldStages.keys) k.$1}) {
+      final night = _hypnogramOf(period);
+      if (night == null) continue;
+      hypnogram
+        ..removeWhere((n) =>
+            n.first.startSec < night.last.endSec &&
+            night.first.startSec < n.last.endSec)
+        ..add(night);
     }
     _heldStages.clear();
+  }
+
+  /// The hypnogram of [period] as epochs, or null while it cannot be placed:
+  /// no origin, a page missing, or fewer pages than its window holds.
+  ///
+  /// The ring writes all pages in one go when it has analysed a sleep, which
+  /// can be hours after it, so a page's own stamp says nothing about when its
+  /// epochs were. They count from the START of the window stated just before.
+  /// The last page is padded past the window's end, or not written at all when
+  /// it would hold little: that remainder is the time after waking up.
+  /// Without a window the last epoch is taken to end as the last page was
+  /// written.
+  List<VendorEpoch>? _hypnogramOf(int period) {
+    final pages = _nights[period];
+    if (pages == null) return null;
+    final stages = <String>[];
+    for (var i = 0; i < pages.length; i++) {
+      final page = pages[i];
+      if (page == null) return null;
+      for (final p in page.$2) {
+        final stage = ouraStage4(p.index);
+        if (stage == null) return null;
+        stages.add(stage);
+      }
+    }
+    final w = _windows[period];
+    final int? startSec;
+    if (w != null) {
+      final written = _anchorUnixFor(w.$1);
+      startSec = written == null ? null : written - w.$2 * 60;
+      final epochs = (w.$2 - w.$3) * 60 ~/ kOuraEpochSec;
+      final short = epochs - stages.length;
+      if (short >= _kDroppedPageEpochs) return null;
+      if (short > 0) {
+        stages.addAll(List.filled(short, 'wake'));
+      } else {
+        stages.length = epochs;
+      }
+    } else {
+      final end = _anchorUnixFor(pages[pages.length - 1]!.$1);
+      startSec = end == null ? null : end - stages.length * kOuraEpochSec;
+    }
+    if (startSec == null) return null;
+    return [
+      for (final (i, stage) in stages.indexed)
+        VendorEpoch(startSec + i * kOuraEpochSec,
+            startSec + (i + 1) * kOuraEpochSec, stage),
+    ];
   }
 }
 
